@@ -115,6 +115,28 @@ function timePart(value) {
   return match ? match[1] : '';
 }
 
+function taskLocalParts(value, isAllDay) {
+  // Modal inputs must show exactly what the task list shows. Timestamps are
+  // converted to local time instead of slicing the raw API string (which may
+  // be UTC and would look like a random hour). All-day and date-only values
+  // are calendar dates and must never pass through new Date(), or negative
+  // offset timezones would shift them by a day.
+  if (!value) return null;
+  const raw = String(value);
+  const fallback = () => {
+    const parsed = parseLocalDate(raw);
+    return parsed ? { date: localDateString(parsed), time: timePart(raw) } : null;
+  };
+  if (isAllDay || /^\d{4}-\d{2}-\d{2}$/.test(raw)) return fallback();
+  const date = new Date(raw);
+  if (Number.isNaN(date.getTime())) return fallback();
+  const pad = number => String(number).padStart(2, '0');
+  return {
+    date: `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`,
+    time: `${pad(date.getHours())}:${pad(date.getMinutes())}`,
+  };
+}
+
 function shiftIsoDateTime(value, dayOffset) {
   if (!value) return value;
   const date = parseLocalDate(value);
@@ -860,7 +882,7 @@ class TaskScheduleModal extends Modal {
       text.setPlaceholder('准备做什么？').setValue(this.task?.title || '');
     });
     new Setting(contentEl).setName('描述')
-      .setDesc(this.task ? '与滴答任务描述双向同步；也可通过下方按钮与关联笔记互转。' : '可选。将随任务保存到滴答清单。')
+      .setDesc(this.task ? '保存任务时自动镜像到关联笔记的描述区块；笔记改动会在打开时载入。' : '可选。将随任务保存到滴答清单。')
       .addTextArea(text => {
         this.descInput = text;
         text.setPlaceholder('任务备注、清单、链接…').setValue(this.task ? String(this.task.desc ?? this.task.content ?? '') : '');
@@ -869,8 +891,12 @@ class TaskScheduleModal extends Modal {
       });
     if (this.task) {
       const descActions = contentEl.createDiv({ cls: 'dida-modal-buttons dida-desc-actions' });
-      makeButton(descActions, '笔记 → 描述', 'dida-button-muted', () => this.loadDescFromNote(), '用关联笔记内容填充描述');
-      makeButton(descActions, '描述 → 笔记', 'dida-button-muted', () => this.writeDescToNote(), '把描述写入关联笔记的插件区块');
+      makeButton(descActions, '⇄ 与笔记同步', 'dida-button-muted', () => this.syncDescWithNote(), '按最近一次保存的基线自动判断同步方向');
+      makeButton(descActions, '打开笔记 ↗', 'dida-button-muted', () => this.openLinkedNoteForDesc(), '打开关联的笔记');
+      makeButton(descActions, '笔记 → 描述', 'dida-inline-note-link', () => this.loadDescFromNote(), '手动：用关联笔记内容填充描述');
+      makeButton(descActions, '描述 → 笔记', 'dida-inline-note-link', () => this.writeDescToNote(), '手动：把描述写入关联笔记的插件区块');
+      this.descHint = descActions.createDiv({ cls: 'dida-desc-hint' });
+      void this.refreshDescBaseline();
     }
     if (!this.task) {
       new Setting(contentEl).setName('所属清单').addDropdown(dropdown => {
@@ -888,10 +914,12 @@ class TaskScheduleModal extends Modal {
     });
 
     const anchor = this.task ? (parseLocalDate(getTaskCalendarDate(this.task)) || this.selectedDate) : this.selectedDate;
-    const startDate = this.task?.startDate ? (parseLocalDate(this.task.startDate) || anchor) : anchor;
-    const endDate = this.task?.dueDate ? (parseLocalDate(this.task.dueDate) || anchor) : anchor;
-    const existingStartTime = this.task && !this.task.isAllDay ? timePart(this.task.startDate) : '';
-    const existingEndTime = this.task && !this.task.isAllDay ? timePart(this.task.dueDate) : '';
+    const startParts = this.task?.startDate ? taskLocalParts(this.task.startDate, this.task.isAllDay) : null;
+    const endParts = this.task?.dueDate ? taskLocalParts(this.task.dueDate, this.task.isAllDay) : null;
+    const startDate = startParts ? (parseLocalDate(startParts.date) || anchor) : anchor;
+    const endDate = endParts ? (parseLocalDate(endParts.date) || anchor) : anchor;
+    const existingStartTime = this.task && !this.task.isAllDay ? (startParts?.time || '') : '';
+    const existingEndTime = this.task && !this.task.isAllDay ? (endParts?.time || '') : '';
     const seedStart = this.range?.startDateTime || '';
     const seedEnd = this.range?.endDateTime || '';
     const isAllDay = this.task ? Boolean(this.task.isAllDay) : !this.range;
@@ -976,6 +1004,137 @@ class TaskScheduleModal extends Modal {
     return null;
   }
 
+  async writeDescBlock(file, desc) {
+    // The plugin-owned block is the only region this plugin may touch in the note.
+    const startMarker = '<!-- dida:task-desc:start -->';
+    const endMarker = '<!-- dida:task-desc:end -->';
+    await this.app.vault.process(file, current => {
+      const a = current.indexOf(startMarker);
+      const b = current.indexOf(endMarker);
+      if ((a >= 0) !== (b >= 0) || (a >= 0 && b < a)) {
+        throw new Error('描述区块标记不完整，为保护原文，本次没有修改文件。');
+      }
+      const block = `${startMarker}\n${desc}\n${endMarker}`;
+      if (a >= 0) return current.slice(0, a) + block + current.slice(b + endMarker.length);
+      return `${current.replace(/\s*$/, '')}\n\n${block}\n`;
+    });
+  }
+
+  setDescHint(text) {
+    if (this.descHint) this.descHint.setText(text || '');
+  }
+
+  async refreshDescBaseline() {
+    const path = this.resolveLinkedNotePath();
+    if (!path || !this.descInput) return;
+    const file = this.app.vault.getAbstractFileByPath(path);
+    if (!(file instanceof TFile)) {
+      this.setDescHint(`关联笔记不存在：${path}`);
+      return;
+    }
+    const link = this.plugin.settings.taskNoteLinks?.[this.task.id] || {};
+    const baseline = link.descHash || '';
+    let block = null;
+    try {
+      block = this.extractDescBlock(await this.app.vault.read(file));
+    } catch (_) {
+      this.setDescHint('暂时无法读取关联笔记。');
+      return;
+    }
+    if (block === null) {
+      this.setDescHint('笔记中还没有描述区块；保存任务或点「描述 → 笔记」即可创建。');
+      return;
+    }
+    const descNow = this.descInput.getValue();
+    if (baseline && hashText(block) !== baseline && hashText(descNow) === baseline) {
+      // The note block moved ahead while the saved description is unchanged:
+      // show the newest content right away, matching what the note displays.
+      this.descInput.setValue(block);
+      this.setDescHint('已从笔记载入较新的描述；点「保存时间」写回滴答。');
+      return;
+    }
+    if (!baseline) this.setDescHint('尚未建立同步基线：点「⇄ 与笔记同步」自动判断方向。');
+    else this.setDescHint('');
+  }
+
+  async syncDescWithNote() {
+    const path = this.resolveLinkedNotePath();
+    if (!path) return new Notice('请先在下方选择要关联的笔记。');
+    const file = this.app.vault.getAbstractFileByPath(path);
+    if (!(file instanceof TFile)) return new Notice(`找不到关联笔记：${path}`);
+    const desc = this.descInput?.getValue() ?? '';
+    const block = this.extractDescBlock(await this.app.vault.read(file));
+    const noteSide = block !== null ? block : '';
+    const link = this.plugin.settings.taskNoteLinks?.[this.task.id] || {};
+    const baseline = link.descHash || '';
+    const descHash = hashText(desc);
+    const noteHash = hashText(noteSide);
+
+    if (!baseline) {
+      // First sync: pick a direction from the content, never merge blindly.
+      if (!desc.trim() && noteSide.trim()) {
+        this.descInput.setValue(noteSide);
+        this.setDescHint('描述为空，已载入笔记区块；点「保存时间」写回滴答并建立基线。');
+        return new Notice('已从笔记载入描述。');
+      }
+      if (desc.trim() && !noteSide.trim()) {
+        try { await this.writeDescBlock(file, desc); } catch (error) { return new Notice(`写入笔记失败：${error.message}`); }
+        this.setDescHint('描述已写入笔记区块；点「保存时间」写回滴答并建立基线。');
+        return new Notice('描述已写入笔记区块。');
+      }
+      if (descHash === noteHash) {
+        this.setDescHint('描述与笔记一致；保存任务后自动建立同步基线。');
+        return new Notice('内容一致；保存任务后自动建立基线。');
+      }
+      return new Notice('描述和笔记都有内容且不一致：请先用下方手动链接选一个方向。');
+    }
+
+    const descPending = descHash !== baseline; // textarea differs from the last saved description
+    const noteDiverged = noteSide.trim() ? noteHash !== baseline : false;
+    if (!descPending && !noteDiverged) return new Notice('描述与笔记已是最新。');
+    if (descPending && noteDiverged) {
+      if (descHash === noteHash) {
+        this.setDescHint('两边内容已一致；点「保存时间」保存后基线会自动更新。');
+        return new Notice('两边内容已一致；保存任务后基线会更新。');
+      }
+      return new Notice('描述和笔记在保存后都被修改过：为避免覆盖，请手动整理一边再同步。');
+    }
+    if (noteDiverged) {
+      this.descInput.setValue(noteSide);
+      this.setDescHint('已载入笔记中较新的内容；点「保存时间」写回滴答。');
+      return new Notice('笔记较新，已载入描述。');
+    }
+    try { await this.writeDescBlock(file, desc); } catch (error) { return new Notice(`写入笔记失败：${error.message}`); }
+    this.setDescHint('描述已写入笔记区块；点「保存时间」把描述同步到滴答。');
+    return new Notice('描述较新，已写入笔记区块。');
+  }
+
+  async mirrorDescAfterSave(desc) {
+    // Saving the task is the single sync point: the description lands in Dida
+    // and is mirrored into the note block, then the baseline advances.
+    const path = this.resolveLinkedNotePath();
+    if (!path) return;
+    const file = this.app.vault.getAbstractFileByPath(path);
+    if (!(file instanceof TFile)) return;
+    try {
+      const current = await this.app.vault.read(file);
+      if (this.extractDescBlock(current) !== desc) await this.writeDescBlock(file, desc);
+      const links = this.plugin.settings.taskNoteLinks;
+      const link = links[this.task.id];
+      if (link) link.descHash = hashText(desc);
+      else links[this.task.id] = { path, title: file.basename, descHash: hashText(desc) };
+      await this.plugin.saveSettings();
+    } catch (error) {
+      new Notice(`描述已保存到滴答，但镜像到笔记失败：${error.message}`);
+    }
+  }
+
+  openLinkedNoteForDesc() {
+    const path = this.resolveLinkedNotePath();
+    if (!path) return new Notice('请先在下方选择要关联的笔记。');
+    void this.plugin.openLinkedNote(path);
+  }
+
   async loadDescFromNote() {
     const path = this.resolveLinkedNotePath();
     if (!path) return new Notice('此任务尚未关联笔记，请先在下方选择关联笔记。');
@@ -992,20 +1151,8 @@ class TaskScheduleModal extends Modal {
     if (!path) return new Notice('此任务尚未关联笔记，请先在下方选择关联笔记。');
     const file = this.app.vault.getAbstractFileByPath(path);
     if (!(file instanceof TFile)) return new Notice(`找不到关联笔记：${path}`);
-    const desc = this.descInput?.getValue() ?? '';
-    const startMarker = '<!-- dida:task-desc:start -->';
-    const endMarker = '<!-- dida:task-desc:end -->';
     try {
-      await this.app.vault.process(file, current => {
-        const a = current.indexOf(startMarker);
-        const b = current.indexOf(endMarker);
-        if ((a >= 0) !== (b >= 0) || (a >= 0 && b < a)) {
-          throw new Error('描述区块标记不完整，为保护原文，本次没有修改文件。');
-        }
-        const block = `${startMarker}\n${desc}\n${endMarker}`;
-        if (a >= 0) return current.slice(0, a) + block + current.slice(b + endMarker.length);
-        return `${current.replace(/\s*$/, '')}\n\n${block}\n`;
-      });
+      await this.writeDescBlock(file, this.descInput?.getValue() ?? '');
       new Notice(`描述已写入笔记区块：${path}`);
     } catch (error) {
       new Notice(`写入笔记失败：${error.message}`);
@@ -1090,7 +1237,14 @@ class TaskScheduleModal extends Modal {
         if (index >= 0) this.plugin.settings.cachedTasks[index] = cached;
         else this.plugin.settings.cachedTasks.push(cached);
         const notePath = this.noteInput?.getValue();
-        if (notePath) this.plugin.settings.taskNoteLinks[cached.id] = { path: notePath, title: notePath.split('/').pop() };
+        const newDesc = this.descInput?.getValue() ?? '';
+        if (notePath) {
+          const file = this.app.vault.getAbstractFileByPath(notePath);
+          this.plugin.settings.taskNoteLinks[cached.id] = { path: notePath, title: notePath.split('/').pop(), descHash: hashText(newDesc) };
+          if (newDesc && file instanceof TFile) {
+            try { await this.writeDescBlock(file, newDesc); } catch (_) { /* the task itself is saved; mirroring can be retried later */ }
+          }
+        }
         await this.plugin.saveSettings();
         this.plugin.refreshViews();
         new Notice('任务已创建。');
@@ -1104,6 +1258,7 @@ class TaskScheduleModal extends Modal {
           delete this.plugin.settings.taskNoteLinks[this.task.id];
         }
         await this.plugin.saveSettings();
+        await this.mirrorDescAfterSave(this.descInput?.getValue() ?? '');
         this.plugin.refreshViews();
       }
       this.close();
