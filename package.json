@@ -1,6 +1,6 @@
 {
   "name": "dida-for-obsidian",
-  "version": "0.2.4",
+  "version": "0.2.5",
   "private": true,
   "description": "A small, native-feeling Dida365 calendar and task companion for Obsidian.",
   "scripts": {

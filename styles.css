@@ -98,15 +98,6 @@
 .dida-task-row[draggable="true"] { cursor: grab; }
 .dida-task-row.is-dragging { opacity: .42; cursor: grabbing; }
 
-/* ─ Year grid ──────────────────────────────────────────── */
-.dida-year-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 7px; }
-.dida-year-month { min-width: 0; text-align: left; padding: 8px 7px; border: 1px solid var(--dida-line); border-radius: 10px; background: transparent; color: var(--text-normal); transition: background .15s var(--dida-ease), border-color .15s var(--dida-ease); }
-.dida-year-month:hover { background: var(--background-modifier-hover); border-color: color-mix(in srgb, var(--dida-accent) 30%, var(--dida-line)); }
-.dida-year-month-title { font-size: 9px; font-weight: 650; }
-.dida-year-dots { display: grid; grid-template-columns: repeat(7, 1fr); gap: 2px; margin-top: 6px; }
-.dida-year-dots span { min-width: 0; height: 4px; border-radius: 2px; background: var(--background-modifier-border); }
-.dida-year-dots span.has-task { background: var(--dida-accent); }
-
 /* ─ Task section (flomo-style list) ────────────────────── */
 .dida-section-divider { height: 1px; background: var(--dida-line); }
 .dida-task-section { padding: 13px 14px 15px; flex: 1; }
@@ -165,7 +156,6 @@
   .dida-calendar-section { padding: 11px 9px; }
   .dida-task-section { padding: 11px 10px; }
   .dida-header { padding: 0 10px; }
-  .dida-year-grid { gap: 5px; }
   .dida-week-time-grid { grid-template-columns: 29px repeat(7, minmax(0, 1fr)); }
   .dida-week-time-head { min-height: 34px; }
   .dida-week-time-slot { min-height: 21px; }

@@ -457,7 +457,8 @@ class DidaCalendarView extends ItemView {
   constructor(leaf, plugin) {
     super(leaf);
     this.plugin = plugin;
-    this.mode = plugin.settings.selectedView || 'month';
+    // 'year' was removed in v0.2.5; older saved settings fall back to month.
+    this.mode = ['day', 'week', 'month'].includes(plugin.settings.selectedView) ? plugin.settings.selectedView : 'month';
     this.selectedDate = parseLocalDate(plugin.settings.lastSelectedDate) || dateOnly(new Date());
     this.displayDate = new Date(this.selectedDate);
     this.root = null;
@@ -508,7 +509,7 @@ class DidaCalendarView extends ItemView {
     makeButton(nav, '今天', 'dida-today-button', () => this.goToday());
 
     const tabs = calendarSection.createDiv({ cls: 'dida-view-tabs' });
-    for (const [key, label] of [['day', '日'], ['week', '周'], ['month', '月'], ['year', '年']]) {
+    for (const [key, label] of [['day', '日'], ['week', '周'], ['month', '月']]) {
       makeButton(tabs, label, `dida-view-tab ${this.mode === key ? 'is-active' : ''}`, () => {
         this.mode = key;
         this.plugin.settings.selectedView = key;
@@ -521,8 +522,7 @@ class DidaCalendarView extends ItemView {
     this.updatePeriodTitle(title);
     if (this.mode === 'month') this.renderMonth(this.calendarCanvas);
     else if (this.mode === 'week') this.renderWeek(this.calendarCanvas);
-    else if (this.mode === 'day') this.renderDayTimeline(this.calendarCanvas);
-    else this.renderYear(this.calendarCanvas);
+    else this.renderDayTimeline(this.calendarCanvas);
 
     this.root.createDiv({ cls: 'dida-section-divider' });
     this.renderSelectedTasks(this.root);
@@ -530,8 +530,7 @@ class DidaCalendarView extends ItemView {
 
   updatePeriodTitle(title) {
     const d = this.displayDate;
-    if (this.mode === 'year') title.setText(`${d.getFullYear()}年`);
-    else if (this.mode === 'month') title.setText(`${d.getFullYear()}年${d.getMonth() + 1}月`);
+    if (this.mode === 'month') title.setText(`${d.getFullYear()}年${d.getMonth() + 1}月`);
     else if (this.mode === 'week') {
       const start = startOfIsoWeek(d);
       const end = addDays(start, 6);
@@ -541,8 +540,7 @@ class DidaCalendarView extends ItemView {
 
   shiftPeriod(direction) {
     const next = new Date(this.displayDate);
-    if (this.mode === 'year') next.setFullYear(next.getFullYear() + direction);
-    else if (this.mode === 'month') next.setMonth(next.getMonth() + direction);
+    if (this.mode === 'month') next.setMonth(next.getMonth() + direction);
     else if (this.mode === 'week') next.setDate(next.getDate() + direction * 7);
     else next.setDate(next.getDate() + direction);
     this.displayDate = next;
@@ -780,28 +778,6 @@ class DidaCalendarView extends ItemView {
       drag = null;
       grid.querySelectorAll('.dida-time-slot.is-time-selected').forEach(slot => slot.removeClass('is-time-selected'));
     });
-  }
-
-  renderYear(parent) {
-    const grid = parent.createDiv({ cls: 'dida-year-grid' });
-    const year = this.displayDate.getFullYear();
-    for (let month = 0; month < 12; month++) {
-      const card = makeButton(grid, '', 'dida-year-month', () => {
-        this.displayDate = new Date(year, month, 1);
-        this.selectedDate = new Date(year, month, 1);
-        this.mode = 'month';
-        this.plugin.settings.selectedView = 'month';
-        void this.plugin.saveSettings();
-        this.render();
-      });
-      safeText(card, 'strong', `${month + 1}月`, 'dida-year-month-title');
-      const dots = card.createDiv({ cls: 'dida-year-dots' });
-      const count = new Date(year, month + 1, 0).getDate();
-      for (let day = 1; day <= count; day++) {
-        const item = dots.createSpan({ cls: this.plugin.getTasksForDate(localDateString(new Date(year, month, day))).length ? 'has-task' : '' });
-        item.setAttribute('aria-hidden', 'true');
-      }
-    }
   }
 
   renderSelectedTasks(parent) {
