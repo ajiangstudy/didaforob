@@ -43,14 +43,29 @@ function localDateString(date) {
   return `${y}-${m}-${d}`;
 }
 
+function calendarDateKey(value) {
+  // The calendar date a task sits on. Dida expresses all-day dates as the
+  // user's local midnight in UTC (e.g. 2026-12-09T16:00:00.000+0000 for a
+  // +08:00 user), so instants must be converted to local time; slicing the
+  // raw string anchored them one day early. Date-only strings are already
+  // calendar dates and must not pass through new Date() (it parses them as
+  // UTC midnight, which shifts them in negative-offset timezones).
+  if (!value) return '';
+  const raw = String(value);
+  if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) return raw;
+  const date = new Date(raw);
+  if (Number.isNaN(date.getTime())) return raw.slice(0, 10);
+  return localDateString(date);
+}
+
 function getTaskCalendarDate(task) {
   // A task is primarily anchored to its due date; startDate is the fallback.
-  return task?.dueDate || task?.startDate || '';
+  return calendarDateKey(task?.dueDate || task?.startDate);
 }
 
 function taskIncludesDate(task, dateValue) {
-  const start = parseLocalDate(task?.startDate || task?.dueDate);
-  const end = parseLocalDate(task?.dueDate || task?.startDate);
+  const start = parseLocalDate(calendarDateKey(task?.startDate || task?.dueDate));
+  const end = parseLocalDate(calendarDateKey(task?.dueDate || task?.startDate));
   const date = parseLocalDate(dateValue);
   if (!start || !end || !date) return false;
   const startKey = localDateString(start);
@@ -109,6 +124,16 @@ function toLocalIsoWithOffset(dateValue, timeValue) {
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}T${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}:00${offset}`;
 }
 
+function allDayIso(dateKey) {
+  // Dida stores an all-day task for calendar date D as D 00:00 in the user's
+  // local timezone expressed in UTC (e.g. 2026-12-09T16:00:00.000+0000 for a
+  // +08:00 user). Sending local midnight with a local offset instead made
+  // every save land one day in the past.
+  const localMidnight = new Date(`${dateKey}T00:00:00`);
+  if (Number.isNaN(localMidnight.getTime())) throw new Error('日期格式无效。');
+  return `${localMidnight.toISOString().slice(0, 23)}+0000`;
+}
+
 function timePart(value) {
   if (!value) return '';
   const match = String(value).match(/T(\d{2}:\d{2})/);
@@ -116,24 +141,22 @@ function timePart(value) {
 }
 
 function taskLocalParts(value, isAllDay) {
-  // Modal inputs must show exactly what the task list shows. Timestamps are
-  // converted to local time instead of slicing the raw API string (which may
-  // be UTC and would look like a random hour). All-day and date-only values
-  // are calendar dates and must never pass through new Date(), or negative
-  // offset timezones would shift them by a day.
+  // Modal inputs must show exactly what the task list shows. Instants are
+  // converted to local time (Dida stores all-day dates as local midnight in
+  // UTC); date-only strings are calendar dates and stay as-is.
   if (!value) return null;
   const raw = String(value);
   const fallback = () => {
     const parsed = parseLocalDate(raw);
     return parsed ? { date: localDateString(parsed), time: timePart(raw) } : null;
   };
-  if (isAllDay || /^\d{4}-\d{2}-\d{2}$/.test(raw)) return fallback();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) return fallback();
   const date = new Date(raw);
   if (Number.isNaN(date.getTime())) return fallback();
   const pad = number => String(number).padStart(2, '0');
   return {
     date: `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`,
-    time: `${pad(date.getHours())}:${pad(date.getMinutes())}`,
+    time: isAllDay ? '' : `${pad(date.getHours())}:${pad(date.getMinutes())}`,
   };
 }
 
@@ -882,7 +905,7 @@ class TaskScheduleModal extends Modal {
       text.setPlaceholder('准备做什么？').setValue(this.task?.title || '');
     });
     new Setting(contentEl).setName('描述')
-      .setDesc(this.task ? '保存任务时自动镜像到关联笔记的描述区块；笔记改动会在打开时载入。' : '可选。将随任务保存到滴答清单。')
+      .setDesc(this.task ? '保存任务时自动与关联笔记的描述区块保持一致。' : '可选。将随任务保存到滴答清单。')
       .addTextArea(text => {
         this.descInput = text;
         text.setPlaceholder('任务备注、清单、链接…').setValue(this.task ? String(this.task.desc ?? this.task.content ?? '') : '');
@@ -890,12 +913,8 @@ class TaskScheduleModal extends Modal {
         text.inputEl.addClass('dida-desc-input');
       });
     if (this.task) {
-      const descActions = contentEl.createDiv({ cls: 'dida-modal-buttons dida-desc-actions' });
-      makeButton(descActions, '⇄ 与笔记同步', 'dida-button-muted', () => this.syncDescWithNote(), '按最近一次保存的基线自动判断同步方向');
-      makeButton(descActions, '打开笔记 ↗', 'dida-button-muted', () => this.openLinkedNoteForDesc(), '打开关联的笔记');
-      makeButton(descActions, '笔记 → 描述', 'dida-inline-note-link', () => this.loadDescFromNote(), '手动：用关联笔记内容填充描述');
-      makeButton(descActions, '描述 → 笔记', 'dida-inline-note-link', () => this.writeDescToNote(), '手动：把描述写入关联笔记的插件区块');
-      this.descHint = descActions.createDiv({ cls: 'dida-desc-hint' });
+      this.descHint = contentEl.createDiv({ cls: 'dida-desc-hint' });
+      this.setDescHint('');
       void this.refreshDescBaseline();
     }
     if (!this.task) {
@@ -1057,56 +1076,57 @@ class TaskScheduleModal extends Modal {
     else this.setDescHint('');
   }
 
-  async syncDescWithNote() {
+  setDescHint(text) {
+    if (!this.descHint) return;
+    this.descHint.setText(text || '');
+    this.descHint.style.display = text ? 'block' : 'none';
+  }
+
+  async refreshDescBaseline() {
+    // Zero-button sync: the note is the newer side -> load it; saving the
+    // task is always the write-back point for both Dida and the note block.
     const path = this.resolveLinkedNotePath();
-    if (!path) return new Notice('请先在下方选择要关联的笔记。');
+    if (!path || !this.descInput) return;
     const file = this.app.vault.getAbstractFileByPath(path);
-    if (!(file instanceof TFile)) return new Notice(`找不到关联笔记：${path}`);
-    const desc = this.descInput?.getValue() ?? '';
-    const block = this.extractDescBlock(await this.app.vault.read(file));
-    const noteSide = block !== null ? block : '';
+    if (!(file instanceof TFile)) {
+      this.setDescHint(`关联笔记不存在：${path}`);
+      return;
+    }
+    let block = null;
+    try {
+      block = this.extractDescBlock(await this.app.vault.read(file));
+    } catch (_) {
+      this.setDescHint('暂时无法读取关联笔记。');
+      return;
+    }
     const link = this.plugin.settings.taskNoteLinks?.[this.task.id] || {};
     const baseline = link.descHash || '';
-    const descHash = hashText(desc);
-    const noteHash = hashText(noteSide);
-
+    const desc = this.descInput.getValue();
+    if (block === null) {
+      this.setDescHint(desc.trim() ? '保存任务时，描述会自动写入笔记的描述区块。' : '笔记中还没有描述区块；保存任务后会自动创建。');
+      return;
+    }
     if (!baseline) {
-      // First sync: pick a direction from the content, never merge blindly.
-      if (!desc.trim() && noteSide.trim()) {
-        this.descInput.setValue(noteSide);
-        this.setDescHint('描述为空，已载入笔记区块；点「保存时间」写回滴答并建立基线。');
-        return new Notice('已从笔记载入描述。');
+      if (!desc.trim() && block.trim()) {
+        this.descInput.setValue(block);
+        this.setDescHint('已载入笔记中的描述；保存后同步到滴答。');
+      } else if (desc.trim()) {
+        this.setDescHint('笔记已有描述区块；保存任务将以描述框内容为准更新两边。');
+      } else {
+        this.setDescHint('描述与笔记区块都是空的。');
       }
-      if (desc.trim() && !noteSide.trim()) {
-        try { await this.writeDescBlock(file, desc); } catch (error) { return new Notice(`写入笔记失败：${error.message}`); }
-        this.setDescHint('描述已写入笔记区块；点「保存时间」写回滴答并建立基线。');
-        return new Notice('描述已写入笔记区块。');
-      }
-      if (descHash === noteHash) {
-        this.setDescHint('描述与笔记一致；保存任务后自动建立同步基线。');
-        return new Notice('内容一致；保存任务后自动建立基线。');
-      }
-      return new Notice('描述和笔记都有内容且不一致：请先用下方手动链接选一个方向。');
+      return;
     }
-
-    const descPending = descHash !== baseline; // textarea differs from the last saved description
-    const noteDiverged = noteSide.trim() ? noteHash !== baseline : false;
-    if (!descPending && !noteDiverged) return new Notice('描述与笔记已是最新。');
-    if (descPending && noteDiverged) {
-      if (descHash === noteHash) {
-        this.setDescHint('两边内容已一致；点「保存时间」保存后基线会自动更新。');
-        return new Notice('两边内容已一致；保存任务后基线会更新。');
-      }
-      return new Notice('描述和笔记在保存后都被修改过：为避免覆盖，请手动整理一边再同步。');
+    const noteNewer = hashText(block) !== baseline;
+    const descUnchanged = hashText(desc) === baseline;
+    if (noteNewer && descUnchanged) {
+      this.descInput.setValue(block);
+      this.setDescHint('已载入笔记中较新的内容；保存后写回滴答。');
+    } else if (noteNewer) {
+      this.setDescHint('笔记与滴答描述都有改动：保存将以描述框为准写入笔记；要保留笔记版本请先粘贴到描述框。');
+    } else {
+      this.setDescHint('');
     }
-    if (noteDiverged) {
-      this.descInput.setValue(noteSide);
-      this.setDescHint('已载入笔记中较新的内容；点「保存时间」写回滴答。');
-      return new Notice('笔记较新，已载入描述。');
-    }
-    try { await this.writeDescBlock(file, desc); } catch (error) { return new Notice(`写入笔记失败：${error.message}`); }
-    this.setDescHint('描述已写入笔记区块；点「保存时间」把描述同步到滴答。');
-    return new Notice('描述较新，已写入笔记区块。');
   }
 
   async mirrorDescAfterSave(desc) {
@@ -1129,36 +1149,6 @@ class TaskScheduleModal extends Modal {
     }
   }
 
-  openLinkedNoteForDesc() {
-    const path = this.resolveLinkedNotePath();
-    if (!path) return new Notice('请先在下方选择要关联的笔记。');
-    void this.plugin.openLinkedNote(path);
-  }
-
-  async loadDescFromNote() {
-    const path = this.resolveLinkedNotePath();
-    if (!path) return new Notice('此任务尚未关联笔记，请先在下方选择关联笔记。');
-    const file = this.app.vault.getAbstractFileByPath(path);
-    if (!(file instanceof TFile)) return new Notice(`找不到关联笔记：${path}`);
-    const content = await this.app.vault.read(file);
-    const block = this.extractDescBlock(content);
-    this.descInput?.setValue(block !== null ? block : content);
-    new Notice(block !== null ? '已载入笔记中的任务描述区块。' : '笔记没有描述区块，已载入整篇正文。');
-  }
-
-  async writeDescToNote() {
-    const path = this.resolveLinkedNotePath();
-    if (!path) return new Notice('此任务尚未关联笔记，请先在下方选择关联笔记。');
-    const file = this.app.vault.getAbstractFileByPath(path);
-    if (!(file instanceof TFile)) return new Notice(`找不到关联笔记：${path}`);
-    try {
-      await this.writeDescBlock(file, this.descInput?.getValue() ?? '');
-      new Notice(`描述已写入笔记区块：${path}`);
-    } catch (error) {
-      new Notice(`写入笔记失败：${error.message}`);
-    }
-  }
-
   setTimeInputsDisabled(disabled) {
     for (const component of [this.startTimeInput, this.endTimeInput]) {
       if (component?.inputEl) component.inputEl.disabled = Boolean(disabled);
@@ -1174,8 +1164,8 @@ class TaskScheduleModal extends Modal {
     let dueDateValue = null;
     if (allDay) {
       if (new Date(endDate || startDate) < new Date(startDate)) throw new Error('结束日期不能早于开始日期。');
-      startDateValue = toLocalIsoWithOffset(startDate, '00:00');
-      dueDateValue = toLocalIsoWithOffset(endDate || startDate, '00:00');
+      startDateValue = allDayIso(startDate);
+      dueDateValue = allDayIso(endDate || startDate);
     } else {
       const startTime = this.startTimeInput?.getValue();
       const endTime = this.endTimeInput?.getValue();
@@ -1708,15 +1698,31 @@ class DidaObsidianPlugin extends Plugin {
   }
 
   async moveTaskToDate(task, date, minute = null) {
-    const anchor = parseLocalDate(getTaskCalendarDate(task)) || dateOnly(date);
+    const anchorKey = getTaskCalendarDate(task) || localDateString(date);
+    const anchor = parseLocalDate(anchorKey) || dateOnly(date);
     const dayDelta = Math.round((dateOnly(date).getTime() - dateOnly(anchor).getTime()) / 86400000);
+    const shiftKey = key => {
+      const moved = parseLocalDate(key);
+      moved.setDate(moved.getDate() + dayDelta);
+      return localDateString(moved);
+    };
     let changes;
     if (minute === null || !Number.isFinite(minute)) {
-      // Dropped on a date cell: shift both endpoints by the day delta, keeping times.
-      changes = { isAllDay: Boolean(task.isAllDay) };
-      if (task.startDate) changes.startDate = shiftIsoDateTime(task.startDate, dayDelta);
-      if (task.dueDate) changes.dueDate = shiftIsoDateTime(task.dueDate, dayDelta);
-      if (!task.startDate && !task.dueDate) changes.dueDate = toLocalIsoWithOffset(localDateString(date), '00:00');
+      // Dropped on a date cell: keep the times, move the calendar dates.
+      const startKey = task.startDate ? calendarDateKey(task.startDate) : localDateString(date);
+      const dueKey = task.dueDate ? calendarDateKey(task.dueDate) : localDateString(date);
+      if (task.isAllDay || (!task.startDate && !task.dueDate)) {
+        changes = { isAllDay: true, startDate: allDayIso(shiftKey(startKey)), dueDate: allDayIso(shiftKey(dueKey)) };
+      } else {
+        const startTime = taskLocalParts(task.startDate, false)?.time || '00:00';
+        const endTime = taskLocalParts(task.dueDate, false)?.time || '00:00';
+        changes = {
+          isAllDay: false,
+          startDate: toLocalIsoWithOffset(shiftKey(startKey), startTime),
+          dueDate: toLocalIsoWithOffset(shiftKey(dueKey), endTime),
+          timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
+        };
+      }
     } else {
       // Dropped on a time slot: place the start at the slot and keep the duration.
       const originalStart = task.startDate && !task.isAllDay ? new Date(task.startDate) : null;

@@ -150,9 +150,8 @@
 .dida-modal-buttons { display: flex; justify-content: flex-end; gap: 7px; margin-top: 14px; }
 .dida-button-muted { border: 1px solid var(--dida-line); background: var(--background-primary); color: var(--text-muted); border-radius: 9px; padding: 6px 10px; font-size: 10px; transition: color .15s var(--dida-ease), border-color .15s var(--dida-ease), background .15s var(--dida-ease); }
 .dida-button-muted:hover { color: var(--text-normal); border-color: var(--text-faint); background: var(--dida-surface-2); }
-.dida-desc-actions { justify-content: flex-start; flex-wrap: wrap; gap: 6px; margin-top: 2px; }
 .dida-desc-input { width: 100%; min-height: 72px; resize: vertical; font-size: 11px; line-height: 1.6; border-radius: 8px; }
-.dida-desc-hint { flex-basis: 100%; color: var(--text-muted); font-size: 9px; line-height: 1.5; }
+.dida-desc-hint { display: none; margin: 0 0 6px; color: var(--text-muted); font-size: 9px; line-height: 1.5; }
 .dida-path-preview { padding: 9px 10px; border-radius: 9px; background: var(--dida-surface-2); color: var(--text-muted); font-size: 10px; overflow-wrap: anywhere; }
 .dida-weekly-actions { display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; }
 
