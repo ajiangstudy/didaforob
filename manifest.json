@@ -1,0 +1,8 @@
+{
+  "id": "dida-obsidian",
+  "name": "Dida for Obsidian",
+  "version": "0.2.1",
+  "minAppVersion": "1.11.4",
+  "description": "A small, native-feeling Dida365 calendar and task companion for Obsidian.",
+  "isDesktopOnly": false
+}

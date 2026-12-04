@@ -1,0 +1,10 @@
+{
+  "name": "dida-for-obsidian",
+  "version": "0.2.1",
+  "private": true,
+  "description": "A small, native-feeling Dida365 calendar and task companion for Obsidian.",
+  "scripts": {
+    "check": "node --check main.js",
+    "test": "node tests/smoke.test.cjs"
+  }
+}
