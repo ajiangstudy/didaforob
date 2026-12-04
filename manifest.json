@@ -1,8 +1,10 @@
 {
-  "id": "dida-obsidian",
-  "name": "Dida for Obsidian",
+  "id": "dida-calendar",
+  "name": "Dida Calendar",
   "version": "0.2.5",
   "minAppVersion": "1.11.4",
-  "description": "A small, native-feeling Dida365 calendar and task companion for Obsidian.",
+  "description": "Sync Dida365 / TickTick tasks into a native calendar with weekly reports and two-way note sync.",
+  "author": "ajiangstudy",
+  "authorUrl": "https://github.com/ajiangstudy",
   "isDesktopOnly": false
 }

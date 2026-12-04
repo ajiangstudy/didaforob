@@ -1423,7 +1423,7 @@ class DidaSettingTab extends PluginSettingTab {
   display() {
     const { containerEl } = this;
     containerEl.empty();
-    containerEl.createEl('h2', { text: 'Dida for Obsidian' });
+    containerEl.createEl('h2', { text: 'Dida Calendar' });
     containerEl.createEl('p', { text: '只配置连接与周报位置，其余保持简单。' });
 
     let pendingToken = this.plugin.api.getToken();

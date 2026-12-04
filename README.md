@@ -1,8 +1,8 @@
-# Dida for Obsidian
+# Dida Calendar
 
 **把滴答清单任务带进 Obsidian，但不接管你的知识库。**
 
-Dida for Obsidian 是一个尽量小而美的 Dida365 / TickTick 侧边栏插件。它以滴答清单作为任务主数据源，以 Obsidian 作为日历、笔记和复盘工作空间。
+Dida Calendar 是一个尽量小而美的 Dida365 / TickTick 侧边栏插件。它以滴答清单作为任务主数据源，以 Obsidian 作为日历、笔记和复盘工作空间。
 
 > 当前为 `0.2.0-dev`。任务日历和基础任务操作已接入 API；NOTE 双向同步已加入首版实现，仍需用实际账号验证不同区域、NOTE 清单和正文格式。请先备份 Vault，并从少量测试笔记开始。
 
@@ -63,7 +63,7 @@ Dida for Obsidian 是一个尽量小而美的 Dida365 / TickTick 侧边栏插件
 | 数据 | 保存位置 | 说明 |
 | --- | --- | --- |
 | 普通任务 | 滴答清单云端 | 滴答是任务主数据源；插件界面可添加、完成和修改支持的字段 |
-| 任务和清单缓存 | `.obsidian/plugins/dida-obsidian/data.json` | 用于离线显示和减少重复请求；再次同步时以滴答端为准 |
+| 任务和清单缓存 | `.obsidian/plugins/dida-calendar/data.json` | 用于离线显示和减少重复请求；再次同步时以滴答端为准 |
 | 笔记关联索引 | 插件 `data.json` | 保存任务 ID ↔ Markdown 路径，不会把普通笔记转成任务 |
 | NOTE 同步索引 | 插件 `data.json` | 保存 NOTE ID、文件路径、上次同步哈希和同步状态 |
 | NOTE Markdown | 设置中的 NOTE 文件夹 | 是普通 Markdown 文件，用户可以用 Obsidian 文件管理器直接打开、编辑、移动和备份 |
@@ -78,11 +78,11 @@ Dida for Obsidian 是一个尽量小而美的 Dida365 / TickTick 侧边栏插件
 2. 在 Vault 中创建目录：
 
    ```text
-   <Vault>/.obsidian/plugins/dida-obsidian/
+   <Vault>/.obsidian/plugins/dida-calendar/
    ```
 
 3. 将上述三个文件放入该目录。
-4. 在 Obsidian「设置 → 第三方插件」中启用 **Dida for Obsidian**。
+4. 在 Obsidian「设置 → 第三方插件」中启用 **Dida Calendar**。
 5. 打开插件设置，直接粘贴 `dp_` 开头的 API 口令，点击「保存并连接」或「测试连接」。
 6. 第一次使用 NOTE 同步时，在滴答清单中准备一个 NOTE 类型清单，然后在插件设置里选择它。
 
