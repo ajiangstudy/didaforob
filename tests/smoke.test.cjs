@@ -60,6 +60,8 @@ assert.equal(hashText('a\r\nb'), hashText('a\nb'));
 assert.deepEqual(hasUnsupportedNoteMarkdown('普通段落\n- 列表'), []);
 assert.deepEqual(hasUnsupportedNoteMarkdown('[[双链]]'), ['Obsidian 双链']);
 assert.ok(hasUnsupportedNoteMarkdown('![[图片.png]]').length > 0);
+assert.deepEqual(hasUnsupportedNoteMarkdown('![截图](https://img.example.com/a.png)'), []);
+assert.ok(hasUnsupportedNoteMarkdown('![截图](attachments/a.png)').length > 0);
 assert.ok(hasUnsupportedNoteMarkdown('---\ntitle: hi\n---\n正文').includes('YAML 属性区'));
 assert.equal(sanitizeProjectColor('#F18181'), '#F18181');
 assert.equal(sanitizeProjectColor('red; background:url(x)'), '');

@@ -19,6 +19,8 @@
 .dida-calendar-view ::-webkit-scrollbar-thumb { background: var(--background-modifier-border); border-radius: 999px; border: 2px solid transparent; background-clip: content-box; }
 .dida-calendar-view ::-webkit-scrollbar-thumb:hover { background: var(--text-faint); background-clip: content-box; }
 .dida-calendar-view button { cursor: pointer; font-family: inherit; }
+.dida-statusbar { cursor: pointer; }
+.dida-statusbar:hover { color: var(--text-normal); }
 .dida-calendar-view button:focus-visible, .dida-modal button:focus-visible, .dida-modal textarea:focus-visible { outline: 2px solid color-mix(in srgb, var(--dida-accent) 55%, transparent); outline-offset: 1px; }
 
 .dida-calendar-root { min-height: 100%; display: flex; flex-direction: column; }

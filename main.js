@@ -23,6 +23,8 @@ const DEFAULT_SETTINGS = {
   noteSyncFolder: '滴答同步/笔记',
   noteSyncRecords: [],
   lastNoteSyncAt: '',
+  noteAutoSyncOnStartup: true,
+  noteAutoSyncMinutes: 0,
   selectedView: 'month',
   lastSelectedDate: '',
   taskNoteLinks: {},
@@ -222,7 +224,9 @@ function hasUnsupportedNoteMarkdown(content) {
   const checks = [
     [/!\?\[\[/, 'Obsidian 嵌入'],
     [/\[\[[^\]]+\]\]/, 'Obsidian 双链'],
-    [/!\[[^\]]*\]\([^)]*\)/, 'Markdown 图片'],
+    // Image-host (http/https) links are lossless text and sync fine; only
+    // local-path images would break on the Dida side, so those still block.
+    [/!\[[^\]]*\]\((?!https?:\/\/)[^)]*\)/, 'Markdown 图片'],
     [/<\/?[a-z][^>]*>/i, 'HTML 标签'],
     [/^\s*>\s*\[!/m, 'Callout'],
     [/^\s*```/m, '代码块'],
@@ -1558,6 +1562,21 @@ class DidaSettingTab extends PluginSettingTab {
         await this.plugin.saveSettings();
       }));
     new Setting(containerEl)
+      .setName('打开 Obsidian 时自动同步 NOTE')
+      .setDesc('启动插件后自动执行一次 NOTE 同步，无需手动操作。')
+      .addToggle(toggle => toggle.setValue(this.plugin.settings.noteAutoSyncOnStartup !== false).onChange(async value => {
+        this.plugin.settings.noteAutoSyncOnStartup = value;
+        await this.plugin.saveSettings();
+      }));
+    new Setting(containerEl)
+      .setName('自动同步间隔（分钟）')
+      .setDesc('每 N 分钟自动同步一次 NOTE，0 表示关闭。修改后重新加载插件生效。')
+      .addText(text => text.setPlaceholder('0').setValue(String(this.plugin.settings.noteAutoSyncMinutes || 0)).onChange(async value => {
+        const minutes = Math.max(0, Math.floor(Number(value) || 0));
+        this.plugin.settings.noteAutoSyncMinutes = minutes;
+        await this.plugin.saveSettings();
+      }));
+    new Setting(containerEl)
       .setName('立即同步 NOTE')
       .setDesc('拉取选中清单中的滴答笔记，并同步已关联文件的安全变更。')
       .addButton(button => button.setButtonText('同步笔记').setCta().onClick(async () => {
@@ -1589,7 +1608,42 @@ class DidaObsidianPlugin extends Plugin {
     this.addCommand({ id: 'sync-dida-notes', name: '同步滴答 NOTE 与 Obsidian', callback: () => { this.syncNotesNow(true).catch(error => new Notice(`NOTE 同步失败：${error.message}`)); } });
     this.addCommand({ id: 'upload-current-dida-note', name: '上传当前笔记为滴答 NOTE', callback: () => { this.uploadCurrentNoteAsDidaNote().catch(error => new Notice(`上传失败：${error.message}`)); } });
 
+    this.setupNoteSyncAutomation();
     if (this.api.getToken()) this.refreshFromRemote(false).catch(() => {});
+  }
+
+  setupNoteSyncAutomation() {
+    // Quick paths for NOTE sync: a status-bar click, an optional startup sync
+    // and an optional interval. The command stays available for hotkeys.
+    this.statusBarItem = this.addStatusBarItem();
+    this.statusBarItem.addClass('dida-statusbar');
+    this.statusBarItem.setAttribute('aria-label', '点击同步滴答 NOTE');
+    this.statusBarItem.addEventListener('click', () => {
+      if (this.statusBarItem) this.statusBarItem.setText('滴答 同步中…');
+      this.syncNotesNow(true)
+        .catch(error => new Notice(`NOTE 同步失败：${error.message}`))
+        .finally(() => this.updateStatusBar());
+    });
+    this.updateStatusBar();
+    if (!this.settings.noteSyncProjectId) return;
+    if (this.settings.noteAutoSyncOnStartup !== false) {
+      this.syncNotesNow(false).catch(error => new Notice(`NOTE 自动同步失败：${error.message}`));
+    }
+    const minutes = Math.max(0, Math.floor(Number(this.settings.noteAutoSyncMinutes) || 0));
+    if (minutes > 0) {
+      this.registerInterval(window.setInterval(() => {
+        this.syncNotesNow(false).catch(error => new Notice(`NOTE 自动同步失败：${error.message}`));
+      }, minutes * 60 * 1000));
+    }
+  }
+
+  updateStatusBar() {
+    if (!this.statusBarItem) return;
+    const last = this.settings.lastNoteSyncAt ? new Date(this.settings.lastNoteSyncAt) : null;
+    const pad = number => String(number).padStart(2, '0');
+    this.statusBarItem.setText(last && !Number.isNaN(last.getTime())
+      ? `滴答笔记 ${pad(last.getHours())}:${pad(last.getMinutes())}`
+      : '滴答笔记');
   }
 
   onunload() {
@@ -1951,6 +2005,7 @@ class DidaObsidianPlugin extends Plugin {
     this.settings.lastNoteSyncAt = new Date().toISOString();
     await this.saveSettings();
     this.refreshViews();
+    this.updateStatusBar();
     const summary = `NOTE 同步完成：新建 ${created}，远端更新 ${updated}，本地上传 ${pushed}，冲突 ${conflicts}，远端缺失 ${missing}。`;
     if (showNotice) new Notice(messages.length ? `${summary}\n${messages.slice(0, 6).join('\n')}` : summary);
     return { created, updated, pushed, conflicts, missing, messages };
