@@ -858,6 +858,10 @@ class DidaCalendarView extends ItemView {
     if (this.renderFrame !== undefined && this.renderFrame !== null) return;
     this.renderFrame = requestAnimationFrame(() => {
       this.renderFrame = null;
+      if (!this.plugin._cacheLoaded) {
+        void this.plugin.ensureCacheLoaded().then(() => this.scheduleRender());
+        return;
+      }
       this.render();
     });
   }
@@ -1711,8 +1715,19 @@ class DidaCalendarView extends ItemView {
       }
     }
     const allTasks = [...byId.values()];
+    const dateRangeById = this.plugin.getTaskIndex().dateRangeById;
+    const hasRange = Boolean(range.startKey && range.endKey);
     const filtered = allTasks.filter(task => {
-      if (!taskMatchesSummaryRange(task, range.startKey, range.endKey)) return false;
+      if (hasRange) {
+        const cachedRange = dateRangeById.get(task.id);
+        const matchesDate = cachedRange
+          ? (cachedRange[1] >= range.startKey && cachedRange[0] <= range.endKey)
+          : taskMatchesSummaryRange(task, range.startKey, range.endKey);
+        if (!matchesDate) {
+          const completedKey = calendarDateKey(task.completedTime);
+          if (!completedKey || completedKey < range.startKey || completedKey > range.endKey) return false;
+        }
+      }
       if (filter.projectId && task.projectId !== filter.projectId) return false;
       const done = this.isTaskDone(task);
       if (filter.status === 'open' && done) return false;
@@ -1835,9 +1850,9 @@ class DidaCalendarView extends ItemView {
       || (filter.activePresetId ? (this.plugin.settings.customViews || []).find(v => v && v.id === filter.activePresetId) : null);
     const range = resolveSummaryDateRange(filter, new Date());
 
-    // Fetch completed tasks for the active date range in background when status includes completed.
+    // Fetch completed tasks for the active date range in background once layout is settled.
     let loadingCompleted = false;
-    if (filter.status !== 'open' && range.startKey && range.endKey && this.plugin.api.getToken()) {
+    if (this.plugin._workspaceReady && filter.status !== 'open' && range.startKey && range.endKey && this.plugin.api.getToken()) {
       loadingCompleted = this.plugin.ensureCompletedTasksForRange(range.startKey, range.endKey);
     }
 
@@ -3047,9 +3062,11 @@ class DidaObsidianPlugin extends Plugin {
       this._needsCacheMigration = false;
     }
     this._cacheDirtyFromSession = false;
-    this._lastCachePayload = '';
+    this._lastCacheHash = '';
     this._cacheLoadPromise = null;
     this._unloaded = false;
+    this._workspaceReady = false;
+    this._startupSyncTimer = null;
     this._taskIndex = null;
     this._taskIndexDirty = true;
     this._taskSyncPromise = null;
@@ -3085,9 +3102,6 @@ class DidaObsidianPlugin extends Plugin {
     }
 
     this.setupStatusBar();
-    if (!this._cacheLoaded) {
-      this._cacheLoadPromise = this.loadCache();
-    }
     if (typeof this.app?.workspace?.onLayoutReady === 'function') {
       this.app.workspace.onLayoutReady(() => this.onWorkspaceReady());
     } else {
@@ -3111,21 +3125,36 @@ class DidaObsidianPlugin extends Plugin {
 
   onWorkspaceReady() {
     if (this._unloaded) return;
+    this._workspaceReady = true;
     if (this._needsCacheMigration) {
       this._needsCacheMigration = false;
       this.saveCache().then(() => this.saveSettings()).catch(() => {});
+    } else if (!this._cacheLoaded) {
+      void this.ensureCacheLoaded();
     }
-    this.startNoteSyncAutomation();
-    if (this.api.getToken()) this.refreshFromRemote(false).catch(() => {});
+    if (this.settings.selectedView === 'summary' || String(this.settings.selectedView || '').startsWith('custom:')) {
+      this.refreshViews();
+    }
+    this.scheduleNoteSyncInterval();
+    const runStartupSync = () => {
+      this._startupSyncTimer = null;
+      if (this._unloaded) return;
+      if (this.settings.noteSyncProjectId && this.settings.noteAutoSyncOnStartup !== false) {
+        this.syncNotesNow(false).catch(error => new Notice(`NOTE 自动同步失败：${error.message}`));
+      }
+      if (this.api.getToken()) this.refreshFromRemote(false).catch(() => {});
+    };
+    if (typeof window !== 'undefined' && typeof window.setTimeout === 'function') {
+      this._startupSyncTimer = window.setTimeout(runStartupSync, 800);
+    } else {
+      runStartupSync();
+    }
   }
 
-  startNoteSyncAutomation() {
+  scheduleNoteSyncInterval() {
     if (!this.settings.noteSyncProjectId) return;
-    if (this.settings.noteAutoSyncOnStartup !== false) {
-      this.syncNotesNow(false).catch(error => new Notice(`NOTE 自动同步失败：${error.message}`));
-    }
     const minutes = Math.max(0, Math.floor(Number(this.settings.noteAutoSyncMinutes) || 0));
-    if (minutes > 0) {
+    if (minutes > 0 && typeof window !== 'undefined' && typeof window.setInterval === 'function') {
       this.registerInterval(window.setInterval(() => {
         this.syncNotesNow(false).catch(error => new Notice(`NOTE 自动同步失败：${error.message}`));
       }, minutes * 60 * 1000));
@@ -3143,6 +3172,10 @@ class DidaObsidianPlugin extends Plugin {
 
   onunload() {
     this._unloaded = true;
+    if (this._startupSyncTimer !== null && typeof window !== 'undefined' && typeof window.clearTimeout === 'function') {
+      window.clearTimeout(this._startupSyncTimer);
+      this._startupSyncTimer = null;
+    }
     this.viewRefreshers.clear();
     this.syncStateListeners?.clear();
   }
@@ -3199,7 +3232,9 @@ class DidaObsidianPlugin extends Plugin {
   }
 
   async ensureCacheLoaded() {
-    if (this._cacheLoadPromise) await this._cacheLoadPromise;
+    if (this._cacheLoaded) return;
+    if (!this._cacheLoadPromise) this._cacheLoadPromise = this.loadCache();
+    await this._cacheLoadPromise;
   }
 
   async loadCache() {
@@ -3215,16 +3250,21 @@ class DidaObsidianPlugin extends Plugin {
         const raw = await adapter.read(path);
         if (!this._cacheDirtyFromSession && raw) {
           const parsed = JSON.parse(raw);
+          const alreadyCompact = parsed?.v === 2;
           if (Array.isArray(parsed?.cachedProjects)) {
-            this.settings.cachedProjects = parsed.cachedProjects.map(compactProjectForCache).filter(Boolean);
+            this.settings.cachedProjects = alreadyCompact
+              ? parsed.cachedProjects
+              : parsed.cachedProjects.map(compactProjectForCache).filter(Boolean);
           }
           if (Array.isArray(parsed?.cachedTasks)) {
-            this.settings.cachedTasks = parsed.cachedTasks.map(compactTaskForCache).filter(Boolean);
+            this.settings.cachedTasks = alreadyCompact
+              ? parsed.cachedTasks
+              : parsed.cachedTasks.map(compactTaskForCache).filter(Boolean);
           }
           if (parsed?.lastSuccessfulSync && !this.settings.lastSuccessfulSync) {
             this.settings.lastSuccessfulSync = parsed.lastSuccessfulSync;
           }
-          this._lastCachePayload = this.serializeCachePayload();
+          this._lastCacheHash = typeof parsed?.payloadHash === 'string' ? parsed.payloadHash : '';
           this.invalidateTaskIndex();
           this.refreshViews();
         }
@@ -3238,22 +3278,25 @@ class DidaObsidianPlugin extends Plugin {
 
   async saveCache() {
     const payload = this.serializeCachePayload();
+    const payloadHash = hashText(payload);
     this._cacheDirtyFromSession = true;
     this._cacheLoaded = true;
-    if (payload === this._lastCachePayload) return false;
+    if (payloadHash === this._lastCacheHash) return false;
     const path = this.cacheFilePath();
     const adapter = this.app?.vault?.adapter;
     if (!path || !adapter || typeof adapter.write !== 'function') {
-      this._lastCachePayload = payload;
+      this._lastCacheHash = payloadHash;
       return false;
     }
     const envelope = JSON.stringify({
+      v: 2,
+      payloadHash,
       cachedProjects: this.settings.cachedProjects || [],
       cachedTasks: this.settings.cachedTasks || [],
       lastSuccessfulSync: this.settings.lastSuccessfulSync || '',
     });
     await adapter.write(path, envelope);
-    this._lastCachePayload = payload;
+    this._lastCacheHash = payloadHash;
     return true;
   }
 
@@ -3293,6 +3336,7 @@ class DidaObsidianPlugin extends Plugin {
       if (color) projectColorMap.set(project.id, color);
     }
     const byId = new Map();
+    const dateRangeById = new Map();
     const singleDayByDate = new Map();
     const multiDay = [];
     const timedBySlot = new Map();
@@ -3303,6 +3347,7 @@ class DidaObsidianPlugin extends Plugin {
       for (const tag of normalizeTaskTags(task.tags)) tagSet.add(tag);
       const range = taskDateRange(task);
       if (range) {
+        if (task.id) dateRangeById.set(task.id, range);
         const [from, to] = range;
         if (from === to) {
           let bucket = singleDayByDate.get(from);
@@ -3328,7 +3373,7 @@ class DidaObsidianPlugin extends Plugin {
       }
     }
     const allTags = [...tagSet].sort((a, b) => a.localeCompare(b));
-    this._taskIndex = { projectColorMap, byId, singleDayByDate, multiDay, timedBySlot, allTags };
+    this._taskIndex = { projectColorMap, byId, dateRangeById, singleDayByDate, multiDay, timedBySlot, allTags };
     this._taskIndexDirty = false;
     this._taskIndexTasksRef = tasks;
     this._taskIndexTasksLen = tasks.length;
@@ -3670,14 +3715,14 @@ class DidaObsidianPlugin extends Plugin {
       const tasks = await this.api.loadAllTasks(projects);
       const compactProjects = projects.map(compactProjectForCache).filter(Boolean);
       const compactTasks = tasks.map(compactTaskForCache).filter(Boolean);
-      const nextPayload = JSON.stringify({ cachedProjects: compactProjects, cachedTasks: compactTasks });
-      const changed = nextPayload !== this._lastCachePayload;
+      const nextHash = hashText(JSON.stringify({ cachedProjects: compactProjects, cachedTasks: compactTasks }));
+      const changed = nextHash !== this._lastCacheHash;
       this.settings.cachedProjects = compactProjects;
       this.settings.cachedTasks = compactTasks;
       this.settings.lastSuccessfulSync = new Date().toISOString();
       this._cacheDirtyFromSession = true;
       this._cacheLoaded = true;
-      this.clearCompletedRangeCache();
+      if (changed || showNotice) this.clearCompletedRangeCache();
       if (changed) {
         this.invalidateTaskIndex();
         await this.saveCache();

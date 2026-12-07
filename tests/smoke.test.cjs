@@ -332,6 +332,35 @@ assert.equal(taskMatchesSummaryRange({ startDate: '2026-12-20', dueDate: '2026-1
     assert.equal(requestCount, 0, 'onload must defer remote sync until onLayoutReady');
     assert.equal(typeof layoutReadyCb, 'function');
 
+    // Clean-settings startup must also defer reading cache.json out of onload().
+    let cacheReadDuringOnload = 0;
+    const coldPlugin = new Plugin();
+    coldPlugin.manifest = { id: 'dida-calendar', dir: '.obsidian/plugins/dida-calendar' };
+    coldPlugin.app = {
+      secretStorage: { getSecret: () => '' },
+      workspace: { onLayoutReady: () => {} },
+      vault: {
+        adapter: {
+          exists: async () => true,
+          read: async () => { cacheReadDuringOnload++; return '{"v":2,"payloadHash":"abc","cachedProjects":[],"cachedTasks":[]}'; },
+          write: async () => {},
+        },
+      },
+    };
+    coldPlugin.loadData = async () => ({ selectedView: 'month' });
+    coldPlugin.saveData = async () => {};
+    coldPlugin.registerView = () => {};
+    coldPlugin.registerEvent = () => {};
+    coldPlugin.addSettingTab = () => {};
+    coldPlugin.addRibbonIcon = () => {};
+    coldPlugin.addCommand = () => {};
+    coldPlugin.addStatusBarItem = () => createMockEl('div');
+    coldPlugin.registerInterval = () => {};
+    await coldPlugin.onload();
+    assert.equal(cacheReadDuringOnload, 0, 'onload must not read cache.json during plugin load');
+    await coldPlugin.ensureCacheLoaded();
+    assert.equal(cacheReadDuringOnload, 1, 'ensureCacheLoaded reads cache.json on demand');
+
     // Legacy 'mini' saved view safely falls back to 'month'.
     plugin.settings.selectedView = 'mini';
     const fallbackView = new DidaCalendarView({}, plugin);
