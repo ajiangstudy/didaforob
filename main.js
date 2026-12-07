@@ -4,6 +4,7 @@ const {
   PluginSettingTab,
   Setting,
   Modal,
+  FuzzySuggestModal,
   Notice,
   TFile,
   normalizePath,
@@ -13,6 +14,24 @@ const {
 const VIEW_TYPE = 'dida-calendar-view';
 const SECRET_KEY = 'dida-for-obsidian-api-token';
 const TOKEN_SETTINGS_URL = 'https://dida365.com/webapp/#q/all/tasks?modalType=settings';
+const BUILTIN_VIEWS = [
+  { id: 'day', label: '日', fullName: '日视图' },
+  { id: 'week', label: '周', fullName: '周视图' },
+  { id: 'month', label: '月', fullName: '月视图' },
+  { id: 'summary', label: '摘要', fullName: '摘要视图' },
+];
+const DEFAULT_SUMMARY_FILTER = {
+  rangePreset: 'week',
+  customStart: '',
+  customEnd: '',
+  projectId: '',
+  tag: '',
+  status: 'all',
+  priority: 'all',
+  groupBy: 'project',
+  showDesc: true,
+  activePresetId: '',
+};
 const DEFAULT_SETTINGS = {
   region: 'dida365',
   tokenSecretName: '', // legacy key from v0.1.0; migrated to the fixed internal secret key
@@ -26,6 +45,11 @@ const DEFAULT_SETTINGS = {
   noteAutoSyncOnStartup: true,
   noteAutoSyncMinutes: 0,
   selectedView: 'month',
+  visibleViews: ['day', 'week', 'month', 'summary'],
+  customViews: [],
+  summaryFilter: { ...DEFAULT_SUMMARY_FILTER },
+  projectFilterCollapsed: true,
+  selectedProjectIds: [],
   lastSelectedDate: '',
   taskNoteLinks: {},
   cachedProjects: [],
@@ -65,15 +89,28 @@ function getTaskCalendarDate(task) {
   return calendarDateKey(task?.dueDate || task?.startDate);
 }
 
+function taskDateRange(task) {
+  const startKey = calendarDateKey(task?.startDate || task?.dueDate);
+  const endKey = calendarDateKey(task?.dueDate || task?.startDate);
+  if (!startKey || !endKey) return null;
+  return startKey <= endKey ? [startKey, endKey] : [endKey, startKey];
+}
+
 function taskIncludesDate(task, dateValue) {
-  const start = parseLocalDate(calendarDateKey(task?.startDate || task?.dueDate));
-  const end = parseLocalDate(calendarDateKey(task?.dueDate || task?.startDate));
-  const date = parseLocalDate(dateValue);
-  if (!start || !end || !date) return false;
-  const startKey = localDateString(start);
-  const endKey = localDateString(end);
-  const key = localDateString(date);
-  return key >= (startKey <= endKey ? startKey : endKey) && key <= (startKey <= endKey ? endKey : startKey);
+  const range = taskDateRange(task);
+  if (!range) return false;
+  let key = '';
+  if (dateValue instanceof Date) {
+    if (Number.isNaN(dateValue.getTime())) return false;
+    key = localDateString(dateValue);
+  } else if (typeof dateValue === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(dateValue)) {
+    key = dateValue;
+  } else {
+    const parsed = parseLocalDate(dateValue);
+    if (!parsed) return false;
+    key = localDateString(parsed);
+  }
+  return key >= range[0] && key <= range[1];
 }
 
 function parseLocalDate(value) {
@@ -421,8 +458,8 @@ function hashText(value) {
 function hasUnsupportedNoteMarkdown(content) {
   const source = String(content || '');
   const checks = [
-    [/!\?\[\[/, 'Obsidian 嵌入'],
-    [/\[\[[^\]]+\]\]/, 'Obsidian 双链'],
+    [/!\[\[/, 'Obsidian 嵌入'],
+    [/(?<!\!)\[\[[^\]]+\]\]/, 'Obsidian 双链'],
     // Image-host (http/https) links are lossless text and sync fine; only
     // local-path images would break on the Dida side, so those still block.
     [/!\[[^\]]*\]\((?!https?:\/\/)[^)]*\)/, 'Markdown 图片'],
@@ -440,6 +477,111 @@ function hasUnsupportedNoteMarkdown(content) {
 function sanitizeProjectColor(value) {
   const color = String(value || '').trim();
   return /^#[0-9a-f]{3,8}$/i.test(color) ? color : '';
+}
+
+function normalizeTaskTags(value) {
+  let rawList = [];
+  if (Array.isArray(value)) {
+    rawList = value;
+  } else if (typeof value === 'string') {
+    rawList = value.split(/[,，、\s]+/);
+  }
+  const seen = new Set();
+  const out = [];
+  for (const item of rawList) {
+    const clean = String(item ?? '').trim().replace(/^#+/, '').trim();
+    if (!clean || seen.has(clean)) continue;
+    seen.add(clean);
+    out.push(clean);
+  }
+  return out;
+}
+
+function resolveSummaryDateRange(filter, anchorDate = new Date()) {
+  const today = dateOnly(anchorDate);
+  const preset = filter?.rangePreset || 'week';
+  if (preset === 'all') {
+    return { startKey: '', endKey: '', label: '全部日期' };
+  }
+  let start = today;
+  let end = today;
+  if (preset === 'today') {
+    start = today;
+    end = today;
+  } else if (preset === 'week') {
+    start = startOfIsoWeek(today);
+    end = addDays(start, 6);
+  } else if (preset === 'last7') {
+    start = addDays(today, -6);
+    end = today;
+  } else if (preset === 'month') {
+    start = new Date(today.getFullYear(), today.getMonth(), 1);
+    end = new Date(today.getFullYear(), today.getMonth() + 1, 0);
+  } else if (preset === 'lastMonth') {
+    start = new Date(today.getFullYear(), today.getMonth() - 1, 1);
+    end = new Date(today.getFullYear(), today.getMonth(), 0);
+  } else if (preset === 'custom') {
+    const parsedStart = parseLocalDate(filter?.customStart) || startOfIsoWeek(today);
+    const parsedEnd = parseLocalDate(filter?.customEnd) || today;
+    if (parsedStart <= parsedEnd) {
+      start = parsedStart;
+      end = parsedEnd;
+    } else {
+      start = parsedEnd;
+      end = parsedStart;
+    }
+  }
+  const startKey = localDateString(start);
+  const endKey = localDateString(end);
+  const fmt = d => `${d.getMonth() + 1}月${d.getDate()}日`;
+  const label = startKey === endKey ? fmt(start) : `${fmt(start)} - ${fmt(end)}`;
+  return { startKey, endKey, label };
+}
+
+function taskMatchesSummaryRange(task, startKey, endKey) {
+  if (!startKey || !endKey) return true;
+  const range = taskDateRange(task);
+  if (range && range[1] >= startKey && range[0] <= endKey) return true;
+  const completedKey = calendarDateKey(task?.completedTime);
+  if (completedKey && completedKey >= startKey && completedKey <= endKey) return true;
+  return false;
+}
+
+function compactProjectForCache(project) {
+  if (!project || !project.id) return null;
+  const slim = { id: project.id };
+  if (project.name) slim.name = project.name;
+  const color = sanitizeProjectColor(project.color);
+  if (color) slim.color = color;
+  if (project.kind) slim.kind = project.kind;
+  if (project.viewMode) slim.viewMode = project.viewMode;
+  if (project.closed) slim.closed = true;
+  return slim;
+}
+
+function compactTaskForCache(task) {
+  if (!task || !task.id) return null;
+  const slim = { id: task.id };
+  if (task.projectId) slim.projectId = task.projectId;
+  if (task.title) slim.title = task.title;
+  if (typeof task.desc === 'string' && task.desc) slim.desc = task.desc;
+  if (typeof task.content === 'string' && task.content && task.content !== slim.desc) slim.content = task.content;
+  if (task.startDate) slim.startDate = task.startDate;
+  if (task.dueDate) slim.dueDate = task.dueDate;
+  if (task.completedTime) slim.completedTime = task.completedTime;
+  if (task.timeZone) slim.timeZone = task.timeZone;
+  if (typeof task.isAllDay === 'boolean') slim.isAllDay = task.isAllDay;
+  if (task.priority) slim.priority = Number(task.priority);
+  if (task.repeatFlag) slim.repeatFlag = task.repeatFlag;
+  if (task.status) slim.status = Number(task.status);
+  if (task.completed === true) slim.completed = true;
+  const tags = normalizeTaskTags(task.tags);
+  if (tags.length) slim.tags = tags;
+  if (task.projectName) slim.projectName = task.projectName;
+  const color = sanitizeProjectColor(task.projectColor);
+  if (color) slim.projectColor = color;
+  if (task._source) slim._source = task._source;
+  return slim;
 }
 
 function formatCompletionTime(value) {
@@ -540,9 +682,9 @@ class DidaApiClient {
     const activeProjects = (projects || []).filter(p => p && p.id && !p.closed && String(p.kind || '').toUpperCase() !== 'NOTE' && String(p.viewMode || '').toLowerCase() !== 'note');
     const collected = [];
     const failures = [];
-    // Small concurrency limit keeps the plugin polite to the API.
-    for (let i = 0; i < activeProjects.length; i += 3) {
-      const batch = activeProjects.slice(i, i + 3);
+    // Moderate concurrency keeps sync fast while staying polite to the API.
+    for (let i = 0; i < activeProjects.length; i += 6) {
+      const batch = activeProjects.slice(i, i + 6);
       const results = await Promise.all(batch.map(async project => {
         try {
           const data = await this.getProjectData(project.id);
@@ -576,12 +718,14 @@ class DidaApiClient {
     return collected;
   }
 
-  async createTask({ title, projectId, startDate, dueDate, isAllDay, priority, repeatFlag, desc }) {
+  async createTask({ title, projectId, startDate, dueDate, isAllDay, priority, repeatFlag, desc, tags }) {
     const payload = { title, projectId, priority: Number(priority ?? 0) };
     if (startDate) payload.startDate = startDate;
     if (dueDate) payload.dueDate = dueDate;
     if (repeatFlag) payload.repeatFlag = repeatFlag;
     if (desc) { payload.desc = desc; payload.content = desc; }
+    const cleanTags = normalizeTaskTags(tags);
+    if (cleanTags.length) payload.tags = cleanTags;
     if (startDate || dueDate) {
       payload.timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
       payload.isAllDay = Boolean(isAllDay);
@@ -656,11 +800,35 @@ class DidaCalendarView extends ItemView {
   constructor(leaf, plugin) {
     super(leaf);
     this.plugin = plugin;
-    // 'year' was removed in v0.2.5; older saved settings fall back to month.
-    this.mode = ['day', 'week', 'month', 'mini'].includes(plugin.settings.selectedView) ? plugin.settings.selectedView : 'month';
+    this.mode = this.resolveInitialMode(plugin.settings.selectedView);
     this.selectedDate = parseLocalDate(plugin.settings.lastSelectedDate) || dateOnly(new Date());
     this.displayDate = new Date(this.selectedDate);
     this.root = null;
+    this.syncBtn = null;
+    this._timelineEl = null;
+    this._lastScrollMode = null;
+    this._savedScrollTop = null;
+    this._summaryMoreOpen = false;
+    this._collapsedSummaryGroups = new Set();
+  }
+
+  resolveInitialMode(saved) {
+    if (['day', 'week', 'month', 'summary'].includes(saved)) return saved;
+    if (typeof saved === 'string' && saved.startsWith('custom:')) {
+      const id = saved.slice(7);
+      if ((this.plugin.settings.customViews || []).some(v => v && v.id === id)) return saved;
+    }
+    return 'month';
+  }
+
+  isSummaryMode() {
+    return this.mode === 'summary' || String(this.mode || '').startsWith('custom:');
+  }
+
+  getActiveCustomView() {
+    if (!String(this.mode || '').startsWith('custom:')) return null;
+    const id = this.mode.slice(7);
+    return (this.plugin.settings.customViews || []).find(v => v && v.id === id) || null;
   }
 
   getViewType() { return VIEW_TYPE; }
@@ -668,15 +836,60 @@ class DidaCalendarView extends ItemView {
   getIcon() { return 'check-circle'; }
 
   async onOpen() {
-    this.render();
-    this.plugin.viewRefreshers.add(this.refreshBound = () => this.render());
+    this.plugin.viewRefreshers.add(this.refreshBound = () => this.scheduleRender());
+    this.plugin.syncStateListeners?.add(this.syncStateBound = () => this.updateSyncButton());
+    this.scheduleRender();
   }
 
   async onClose() {
+    if (this.renderFrame !== undefined && this.renderFrame !== null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(this.renderFrame);
+      this.renderFrame = null;
+    }
     if (this.refreshBound) this.plugin.viewRefreshers.delete(this.refreshBound);
+    if (this.syncStateBound) this.plugin.syncStateListeners?.delete(this.syncStateBound);
+  }
+
+  scheduleRender() {
+    if (typeof requestAnimationFrame !== 'function') {
+      this.render();
+      return;
+    }
+    if (this.renderFrame !== undefined && this.renderFrame !== null) return;
+    this.renderFrame = requestAnimationFrame(() => {
+      this.renderFrame = null;
+      this.render();
+    });
+  }
+
+  updateSyncButton() {
+    if (!this.syncBtn) return;
+    const syncing = Boolean(this.plugin.isSyncingTasks);
+    this.syncBtn.toggleClass('is-syncing', syncing);
+    this.syncBtn.disabled = syncing;
+    this.syncBtn.setAttribute('aria-label', syncing ? '正在同步…' : '立即同步');
+  }
+
+  resolveTaskColor(task) {
+    return sanitizeProjectColor(this.plugin.getProjectColor(task?.projectId) || task?.projectColor);
   }
 
   render() {
+    if (this._timelineEl && this._lastScrollMode === this.mode) {
+      this._savedScrollTop = this._timelineEl.scrollTop;
+    } else if (this._lastScrollMode !== this.mode) {
+      this._savedScrollTop = null;
+    }
+    this._timelineEl = null;
+
+    const visibleTabs = this.plugin.getVisibleViewTabs();
+    const currentValid = visibleTabs.some(tab => tab.id === this.mode)
+      || (this.mode === 'summary')
+      || Boolean(this.getActiveCustomView());
+    if (!currentValid && visibleTabs.length) {
+      this.mode = visibleTabs[0].id;
+    }
+
     const container = this.containerEl;
     container.empty();
     container.addClass('dida-calendar-view');
@@ -684,10 +897,12 @@ class DidaCalendarView extends ItemView {
 
     const header = this.root.createDiv({ cls: 'dida-header' });
     const brand = header.createDiv({ cls: 'dida-brand' });
-    const logo = brand.createDiv({ cls: 'dida-logo', text: '✓' });
+    brand.createDiv({ cls: 'dida-logo', text: '✓' });
     safeText(brand, 'span', 'Dida 日历', 'dida-brand-name');
     const actions = header.createDiv({ cls: 'dida-header-actions' });
-    makeButton(actions, '↻', 'dida-icon-button', () => this.plugin.refreshFromRemote(true), '立即同步');
+    makeButton(actions, '⊞', 'dida-icon-button', () => new CustomizeViewsModal(this.app, this.plugin).open(), '自定义视图');
+    this.syncBtn = makeButton(actions, '↻', 'dida-icon-button dida-sync-button', () => this.plugin.refreshFromRemote(true), '立即同步');
+    this.updateSyncButton();
     makeButton(actions, '⚙', 'dida-icon-button', () => this.plugin.openSettings(), '设置');
 
     if (!this.plugin.api.getToken()) {
@@ -699,38 +914,112 @@ class DidaCalendarView extends ItemView {
       makeButton(links, '填写口令', 'dida-connect-button', () => this.plugin.openSettings());
     }
 
-    const calendarSection = this.root.createDiv({ cls: 'dida-calendar-section' });
-    const toolbar = calendarSection.createDiv({ cls: 'dida-toolbar' });
-    const title = safeText(toolbar, 'div', '', 'dida-period-title');
-    const nav = toolbar.createDiv({ cls: 'dida-date-nav' });
-    makeButton(nav, '‹', 'dida-nav-button', () => this.shiftPeriod(-1), '上一个');
-    makeButton(nav, '›', 'dida-nav-button', () => this.shiftPeriod(1), '下一个');
-    makeButton(nav, '今天', 'dida-today-button', () => this.goToday());
+    const summaryMode = this.isSummaryMode();
+    const calendarSection = this.root.createDiv({ cls: `dida-calendar-section ${summaryMode ? 'is-summary-mode' : ''}` });
+
+    if (!summaryMode) {
+      const toolbar = calendarSection.createDiv({ cls: 'dida-toolbar' });
+      const title = safeText(toolbar, 'div', '', 'dida-period-title');
+      const nav = toolbar.createDiv({ cls: 'dida-date-nav' });
+      makeButton(nav, '‹', 'dida-nav-button', () => this.shiftPeriod(-1), '上一个');
+      makeButton(nav, '›', 'dida-nav-button', () => this.shiftPeriod(1), '下一个');
+      makeButton(nav, '今天', 'dida-today-button', () => this.goToday());
+      this.updatePeriodTitle(title);
+    }
 
     const tabs = calendarSection.createDiv({ cls: 'dida-view-tabs' });
-    for (const [key, label] of [['day', '日'], ['week', '周'], ['month', '月'], ['mini', '迷你']]) {
-      makeButton(tabs, label, `dida-view-tab ${this.mode === key ? 'is-active' : ''}`, () => {
-        this.mode = key;
-        this.plugin.settings.selectedView = key;
-        void this.plugin.saveSettings();
-        this.render();
-      });
+    for (const tab of visibleTabs) {
+      makeButton(tabs, tab.label, `dida-view-tab ${this.mode === tab.id ? 'is-active' : ''}`, () => {
+        this.switchMode(tab.id);
+      }, tab.kind === 'custom' ? `自定义视图：${tab.label}` : '');
+    }
+
+    if (!summaryMode) {
+      this.renderProjectFilter(calendarSection);
     }
 
     this.calendarCanvas = calendarSection.createDiv({ cls: 'dida-calendar-canvas' });
-    this.updatePeriodTitle(title);
-    if (this.mode === 'month') this.renderMonth(this.calendarCanvas);
-    else if (this.mode === 'mini') this.renderMiniMonth(this.calendarCanvas);
-    else if (this.mode === 'week') this.renderWeek(this.calendarCanvas);
-    else this.renderDayTimeline(this.calendarCanvas);
+    if (summaryMode) {
+      this.renderSummary(this.calendarCanvas);
+    } else if (this.mode === 'month') {
+      this.renderMonth(this.calendarCanvas);
+    } else if (this.mode === 'week') {
+      this.renderWeek(this.calendarCanvas);
+    } else {
+      this.renderDayTimeline(this.calendarCanvas);
+    }
 
-    this.root.createDiv({ cls: 'dida-section-divider' });
-    this.renderSelectedTasks(this.root);
+    this._lastScrollMode = this.mode;
+    if (!summaryMode) {
+      this.root.createDiv({ cls: 'dida-section-divider' });
+      this.renderSelectedTasks(this.root);
+    }
+  }
+
+  switchMode(modeId) {
+    this.mode = modeId;
+    this.plugin.settings.selectedView = modeId;
+    if (String(modeId).startsWith('custom:')) {
+      const preset = this.getActiveCustomView();
+      if (preset) this.plugin.applySummaryPreset(preset, false);
+    }
+    void this.plugin.saveSettings();
+    this.render();
+  }
+
+  renderProjectFilter(parent) {
+    const projects = this.plugin.getTaskProjects();
+    if (projects.length < 2) return;
+    const activeSet = this.plugin.getActiveProjectFilterSet();
+    const collapsed = this.plugin.settings.projectFilterCollapsed !== false;
+
+    const wrap = parent.createDiv({ cls: `dida-filter-collapsible ${collapsed ? 'is-collapsed' : 'is-expanded'}` });
+    const headerRow = wrap.createDiv({ cls: 'dida-filter-toggle-row' });
+    const toggleBtn = makeButton(headerRow, '', 'dida-filter-toggle-btn', () => {
+      this.plugin.settings.projectFilterCollapsed = !collapsed;
+      void this.plugin.saveSettings();
+      this.render();
+    }, collapsed ? '展开清单筛选' : '折叠清单筛选');
+    safeText(toggleBtn, 'span', collapsed ? '▸' : '▾', 'dida-filter-caret');
+    safeText(toggleBtn, 'span', '清单筛选', 'dida-filter-toggle-label');
+
+    if (collapsed && activeSet) {
+      const activeProjects = projects.filter(p => activeSet.has(p.id));
+      const badge = headerRow.createDiv({ cls: 'dida-filter-collapsed-active' });
+      for (const project of activeProjects.slice(0, 3)) {
+        const dot = badge.createSpan({ cls: 'dida-filter-dot' });
+        const color = sanitizeProjectColor(project.color);
+        if (color) dot.style.setProperty('--dida-project-color', color);
+      }
+      const names = activeProjects.map(p => p.name || '未命名').join('、');
+      safeText(badge, 'span', names, 'dida-filter-collapsed-names');
+      makeButton(headerRow, '×', 'dida-filter-clear-mini', event => {
+        event.stopPropagation();
+        this.plugin.toggleProjectFilter('');
+      }, '清除清单筛选');
+    }
+
+    if (collapsed) return;
+
+    const bar = wrap.createDiv({ cls: 'dida-project-filter' });
+    makeButton(bar, '全部', `dida-filter-pill ${!activeSet ? 'is-active' : ''}`, () => {
+      this.plugin.toggleProjectFilter('');
+    }, '显示全部清单');
+    for (const project of projects) {
+      const selected = Boolean(activeSet && activeSet.has(project.id));
+      const pill = makeButton(bar, '', `dida-filter-pill ${selected ? 'is-active' : ''}`, () => {
+        this.plugin.toggleProjectFilter(project.id);
+      }, `筛选清单：${project.name || project.id}`);
+      const color = sanitizeProjectColor(project.color);
+      if (color) pill.style.setProperty('--dida-project-color', color);
+      pill.createSpan({ cls: 'dida-filter-dot' });
+      safeText(pill, 'span', project.name || '未命名', 'dida-filter-name');
+    }
   }
 
   updatePeriodTitle(title) {
     const d = this.displayDate;
-    if (this.mode === 'month' || this.mode === 'mini') title.setText(`${d.getFullYear()}年${d.getMonth() + 1}月`);
+    if (this.mode === 'month') title.setText(`${d.getFullYear()}年${d.getMonth() + 1}月`);
     else if (this.mode === 'week') {
       const start = startOfIsoWeek(d);
       const end = addDays(start, 6);
@@ -740,7 +1029,7 @@ class DidaCalendarView extends ItemView {
 
   shiftPeriod(direction) {
     const next = new Date(this.displayDate);
-    if (this.mode === 'month' || this.mode === 'mini') next.setMonth(next.getMonth() + direction);
+    if (this.mode === 'month') next.setMonth(next.getMonth() + direction);
     else if (this.mode === 'week') next.setDate(next.getDate() + direction * 7);
     else next.setDate(next.getDate() + direction);
     this.displayDate = next;
@@ -801,14 +1090,7 @@ class DidaCalendarView extends ItemView {
     // 起止日期不同的跨天任务在本周内按泳道排布，避免横条互相重叠。
     const startKey = localDateString(weekStart);
     const endKey = localDateString(addDays(weekStart, 6));
-    const spans = [];
-    for (const task of this.plugin.settings.cachedTasks || []) {
-      const from = calendarDateKey(task.startDate || task.dueDate);
-      const to = calendarDateKey(task.dueDate || task.startDate);
-      if (!from || !to || to <= from) continue;
-      if (to < startKey || from > endKey) continue;
-      spans.push({ task, from, to });
-    }
+    const spans = this.plugin.getMultiDaySpansInRange(startKey, endKey);
     spans.sort((a, b) => (a.from < b.from ? -1 : a.from > b.from ? 1 : String(a.task.title || '').localeCompare(String(b.task.title || ''))));
     const lanes = [];
     for (const item of spans) {
@@ -829,7 +1111,7 @@ class DidaCalendarView extends ItemView {
         const bar = body.createDiv({ cls: `dida-month-full-span ${done ? 'is-complete' : ''}` });
         bar.style.gridColumn = `${fromIndex + 1} / ${toIndex + 2}`;
         bar.style.gridRow = String(laneIndex + 1);
-        const color = sanitizeProjectColor(item.task.projectColor || this.plugin.getProjectColor(item.task.projectId));
+        const color = this.resolveTaskColor(item.task);
         if (color && !done) bar.style.setProperty('--dida-project-color', color);
         const check = makeButton(bar, done ? '✓' : '', 'dida-month-full-check', event => {
           event.stopPropagation();
@@ -856,21 +1138,26 @@ class DidaCalendarView extends ItemView {
     cell.style.gridColumn = String(gridColumn);
     cell.style.gridRow = String(gridRow);
     cell.addEventListener('click', () => this.selectDate(date));
+    cell.addEventListener('dblclick', event => {
+      if (event.target?.closest?.('.dida-month-full-chip, .dida-month-full-more, .dida-month-full-quickadd')) return;
+      new AddTaskModal(this.app, this.plugin, date).open();
+    });
     this.attachTaskDropTarget(cell, date);
 
     const head = cell.createDiv({ cls: 'dida-month-full-cellhead' });
     safeText(head, 'span', String(date.getDate()), 'dida-month-full-daynum');
+    const headRight = head.createDiv({ cls: 'dida-month-full-cellmeta' });
     const label = lunarDayLabel(date);
-    if (label.text) safeText(head, 'span', label.text, `dida-month-full-lunar is-${label.type}`);
+    if (label.text) safeText(headRight, 'span', label.text, `dida-month-full-lunar is-${label.type}`);
+    makeButton(headRight, '+', 'dida-month-full-quickadd', event => {
+      event.stopPropagation();
+      new AddTaskModal(this.app, this.plugin, date).open();
+    }, `在 ${key} 新建任务`);
 
     // 单日任务进入事件条；跨天任务已由横条呈现，不再重复。
-    const dayTasks = (this.plugin.settings.cachedTasks || []).filter(task => {
-      const from = calendarDateKey(task.startDate || task.dueDate);
-      const to = calendarDateKey(task.dueDate || task.startDate);
-      return from && to && from === to && getTaskCalendarDate(task) === key;
-    });
-    if (!dayTasks.length) return;
-    dayTasks.sort((a, b) => this.monthChipSortValue(a) - this.monthChipSortValue(b));
+    const indexed = this.plugin.getSingleDayTasksForDate(key);
+    if (!indexed.length) return;
+    const dayTasks = indexed.slice().sort((a, b) => this.monthChipSortValue(a) - this.monthChipSortValue(b));
     const maxChips = 3;
     const chips = cell.createDiv({ cls: 'dida-month-full-chips' });
     for (const task of dayTasks.slice(0, maxChips)) this.renderMonthChip(chips, task);
@@ -894,7 +1181,7 @@ class DidaCalendarView extends ItemView {
   renderMonthChip(parent, task) {
     const done = this.isTaskDone(task);
     const chip = parent.createDiv({ cls: `dida-month-full-chip ${done ? 'is-complete' : ''}` });
-    const color = sanitizeProjectColor(task.projectColor || this.plugin.getProjectColor(task.projectId));
+    const color = this.resolveTaskColor(task);
     if (color && !done) chip.style.setProperty('--dida-project-color', color);
     const check = makeButton(chip, done ? '✓' : '', 'dida-month-full-check', event => {
       event.stopPropagation();
@@ -923,6 +1210,21 @@ class DidaCalendarView extends ItemView {
     return `${parsed.getHours()}:${String(parsed.getMinutes()).padStart(2, '0')}`;
   }
 
+  taskTimeRangeLabel(task) {
+    if (task.isAllDay) return '';
+    const fmt = d => `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+    const start = task.startDate ? new Date(task.startDate) : null;
+    const end = task.dueDate ? new Date(task.dueDate) : null;
+    const validStart = start && !Number.isNaN(start.getTime());
+    const validEnd = end && !Number.isNaN(end.getTime());
+    if (validStart && validEnd && end > start && localDateString(start) === localDateString(end)) {
+      return `${fmt(start)}–${fmt(end)}`;
+    }
+    if (validStart) return fmt(start);
+    if (validEnd) return fmt(end);
+    return '';
+  }
+
   async markTaskDone(task) {
     if (this.isTaskDone(task)) {
       new Notice('首版暂不提供重新打开已完成任务，避免误改远端状态。');
@@ -932,7 +1234,9 @@ class DidaCalendarView extends ItemView {
       await this.plugin.api.completeTask(task);
       task.status = 2;
       task.completed = true;
-      await this.plugin.saveData(this.plugin.settings);
+      this.plugin.invalidateTaskIndex();
+      this.plugin.clearCompletedRangeCache?.();
+      await this.plugin.saveCache();
       this.render();
       new Notice('任务已完成。');
     } catch (error) {
@@ -940,116 +1244,173 @@ class DidaCalendarView extends ItemView {
     }
   }
 
-  renderMiniMonth(parent) {
-    const grid = parent.createDiv({ cls: 'dida-month-grid' });
-    ['周', '一', '二', '三', '四', '五', '六', '日'].forEach((label, index) => {
-      safeText(grid, 'div', label, `dida-weekday ${index === 0 ? 'dida-weekday-number' : ''}`);
+  renderAllDayChip(parent, task) {
+    const done = this.isTaskDone(task);
+    const chip = safeText(parent, 'span', task.title || '任务', `dida-allday-chip ${done ? 'is-complete' : ''}`);
+    const color = this.resolveTaskColor(task);
+    if (color && !done) chip.style.setProperty('--dida-project-color', color);
+    chip.addEventListener('click', e => {
+      if (chip.classList.contains('is-dragging')) return;
+      e.stopPropagation();
+      new TaskDetailsModal(this.app, this.plugin, task).open();
     });
-    const first = new Date(this.displayDate.getFullYear(), this.displayDate.getMonth(), 1);
-    const start = startOfIsoWeek(first);
-    const last = new Date(this.displayDate.getFullYear(), this.displayDate.getMonth() + 1, 0);
-    const rows = Math.ceil(((last - start) / 86400000 + 1) / 7);
-    for (let week = 0; week < rows; week++) {
-      const weekStart = addDays(start, week * 7);
-      const info = getIsoWeek(weekStart);
-      makeButton(grid, String(info.week).padStart(2, '0'), 'dida-week-number', () => {
-        new WeeklyReportModal(this.app, this.plugin, weekStart).open();
-      }, `创建或打开 ${info.year} 年第 ${info.week} 周周报`);
-      for (let day = 0; day < 7; day++) {
-        const date = addDays(weekStart, day);
-        const key = localDateString(date);
-        const tasks = this.plugin.getTasksForDate(key);
-        const isSelected = key === localDateString(this.selectedDate);
-        const isToday = key === localDateString(dateOnly(new Date()));
-        const cell = makeButton(grid, '', `dida-date-cell ${date.getMonth() !== this.displayDate.getMonth() ? 'is-outside' : ''} ${isSelected ? 'is-selected' : ''} ${isToday ? 'is-today' : ''}`, () => this.selectDate(date));
-        safeText(cell, 'span', String(date.getDate()), 'dida-date-number');
-        this.attachTaskDropTarget(cell, date);
-        if (tasks.length) {
-          const marks = cell.createDiv({ cls: 'dida-month-task-marks' });
-          for (const task of tasks.slice(0, 3)) {
-            const done = Number(task.status) === 2 || task.completed === true;
-            const mark = marks.createSpan({ cls: `dida-month-task-mark ${done ? 'is-complete' : ''}` });
-            const color = sanitizeProjectColor(task.projectColor || this.plugin.getProjectColor(task.projectId));
-            if (color && !done) mark.style.backgroundColor = color;
-            this.attachTaskDragSource(mark, task);
-          }
-        }
-      }
+    this.attachTaskDragSource(chip, task);
+    return chip;
+  }
+
+  renderTimeEvent(slot, task, showTime = false) {
+    const done = this.isTaskDone(task);
+    const event = slot.createSpan({ cls: `dida-time-event ${done ? 'is-complete' : ''}` });
+    const color = this.resolveTaskColor(task);
+    if (color && !done) event.style.setProperty('--dida-project-color', color);
+    if (showTime) {
+      const range = this.taskTimeRangeLabel(task);
+      if (range) safeText(event, 'span', range, 'dida-time-event-time');
+      safeText(event, 'span', task.title || '任务', 'dida-time-event-title');
+    } else {
+      event.setText(task.title || '任务');
     }
+    event.addEventListener('click', e => {
+      if (event.classList.contains('is-dragging')) return;
+      e.stopPropagation();
+      new TaskDetailsModal(this.app, this.plugin, task).open();
+    });
+    this.attachTaskDragSource(event, task);
+    return event;
+  }
+
+  attachNowIndicator(slot, nowMinutes, slotMinute) {
+    if (nowMinutes < slotMinute || nowMinutes >= slotMinute + 30) return;
+    const pct = Math.min(96, Math.max(2, ((nowMinutes - slotMinute) / 30) * 100));
+    const line = slot.createDiv({ cls: 'dida-now-line' });
+    line.style.top = `${pct}%`;
+  }
+
+  scrollTimeline(grid, startHour, endHour, includesToday) {
+    this._timelineEl = grid;
+    if (typeof requestAnimationFrame !== 'function') return;
+    const saved = this._savedScrollTop;
+    requestAnimationFrame(() => {
+      if (!grid || !grid.isConnected) return;
+      if (saved !== null) {
+        grid.scrollTop = saved;
+        return;
+      }
+      const now = new Date();
+      const targetHour = includesToday
+        ? Math.max(startHour, Math.min(endHour - 2, now.getHours() - 1))
+        : Math.max(startHour, 8);
+      const slotIndex = Math.max(0, (targetHour - startHour) * 2);
+      const slotHeight = 23;
+      grid.scrollTop = Math.max(0, slotIndex * slotHeight);
+    });
   }
 
   renderWeek(parent) {
     const grid = parent.createDiv({ cls: 'dida-week-time-grid' });
     const weekStart = startOfIsoWeek(this.displayDate);
     const weekInfo = getIsoWeek(weekStart);
+    const now = new Date();
+    const todayKey = localDateString(now);
+    const nowMinutes = now.getHours() * 60 + now.getMinutes();
+
     // Corner cell carries the ISO week number, matching the month view column;
     // clicking it opens or creates that week's report.
     makeButton(grid, `W${String(weekInfo.week).padStart(2, '0')}`, 'dida-week-time-head dida-week-time-label dida-week-number-head', () => {
       new WeeklyReportModal(this.app, this.plugin, weekStart).open();
     }, `创建或打开 ${weekInfo.year} 年第 ${weekInfo.week} 周周报`);
     const weekdays = ['一', '二', '三', '四', '五', '六', '日'];
+    const selectedKey = localDateString(this.selectedDate);
+    const weekDays = [];
+    let hasAnyAllDay = false;
+    let includesToday = false;
     for (let index = 0; index < 7; index++) {
       const date = addDays(weekStart, index);
       const key = localDateString(date);
-      const selected = key === localDateString(this.selectedDate);
-      const head = makeButton(grid, '', `dida-week-time-head ${selected ? 'is-selected' : ''}`, () => this.selectDate(date));
+      const allDayTasks = this.plugin.getAllDayTasksForDate(key);
+      if (allDayTasks.length) hasAnyAllDay = true;
+      if (key === todayKey) includesToday = true;
+      weekDays.push({ date, key, allDayTasks });
+      const head = makeButton(grid, '', `dida-week-time-head ${key === selectedKey ? 'is-selected' : ''} ${key === todayKey ? 'is-today' : ''}`, () => this.selectDate(date));
       safeText(head, 'span', weekdays[index], 'dida-week-day-name');
       safeText(head, 'strong', String(date.getDate()), 'dida-week-day-number');
       this.attachTaskDropTarget(head, date);
     }
 
-    for (let minute = 8 * 60; minute < 22 * 60; minute += 30) {
-      const label = minute % 60 === 0 ? `${String(Math.floor(minute / 60)).padStart(2, '0')}:00` : '';
-      safeText(grid, 'div', label, 'dida-week-time-label');
-      for (let day = 0; day < 7; day++) {
-        const date = addDays(weekStart, day);
-        const slot = grid.createDiv({ cls: 'dida-time-slot dida-week-time-slot' });
-        slot.dataset.date = localDateString(date);
-        slot.dataset.minute = String(minute);
-        this.attachTaskDropTarget(slot, date, minute);
-        const task = this.plugin.getTasksForDate(localDateString(date)).find(item => {
-          const value = item.startDate || item.dueDate;
-          if (!value || item.isAllDay) return false;
-          const parsed = new Date(value);
-          return !Number.isNaN(parsed.getTime()) && localDateString(parsed) === localDateString(date) && Math.floor((parsed.getHours() * 60 + parsed.getMinutes()) / 30) * 30 === minute;
-        });
-        if (task) {
-          const event = safeText(slot, 'span', task.title || '任务', 'dida-time-event');
-          this.attachTaskDragSource(event, task);
+    if (hasAnyAllDay) {
+      safeText(grid, 'div', '全天', 'dida-week-allday-label');
+      for (const { date, allDayTasks } of weekDays) {
+        const cell = grid.createDiv({ cls: 'dida-week-allday-cell' });
+        this.attachTaskDropTarget(cell, date);
+        for (const task of allDayTasks.slice(0, 2)) this.renderAllDayChip(cell, task);
+        if (allDayTasks.length > 2) {
+          makeButton(cell, `+${allDayTasks.length - 2}`, 'dida-month-full-more', event => {
+            event.stopPropagation();
+            this.selectDate(date);
+          }, `查看当天全部 ${allDayTasks.length} 项全天任务`);
         }
       }
     }
+
+    for (let minute = 8 * 60; minute < 22 * 60; minute += 30) {
+      const isHalf = minute % 60 !== 0;
+      const label = isHalf ? '' : `${String(Math.floor(minute / 60)).padStart(2, '0')}:00`;
+      safeText(grid, 'div', label, `dida-week-time-label ${isHalf ? 'is-half' : ''}`);
+      for (let day = 0; day < 7; day++) {
+        const { key } = weekDays[day];
+        const slot = grid.createDiv({ cls: `dida-time-slot dida-week-time-slot ${isHalf ? 'is-half' : ''}` });
+        slot.dataset.date = key;
+        slot.dataset.minute = String(minute);
+        slot.dataset.didaDropDate = key;
+        slot.dataset.didaDropMinute = String(minute);
+        if (key === todayKey) this.attachNowIndicator(slot, nowMinutes, minute);
+        const scheduled = this.plugin.getTimedTasksForSlot(key, minute);
+        for (const task of scheduled) this.renderTimeEvent(slot, task, false);
+      }
+    }
+    this.attachTimeGridDropTarget(grid);
     this.attachTimeRangeCreation(grid);
+    this.scrollTimeline(grid, 8, 22, includesToday);
   }
 
   renderDayTimeline(parent) {
     const grid = parent.createDiv({ cls: 'dida-day-timeline' });
     const dayKey = localDateString(this.selectedDate);
     const dayWeekInfo = getIsoWeek(this.selectedDate);
+    const now = new Date();
+    const isToday = dayKey === localDateString(now);
+    const nowMinutes = now.getHours() * 60 + now.getMinutes();
+
     // Same week-number entry point as the week and month views.
     makeButton(grid, `W${String(dayWeekInfo.week).padStart(2, '0')}`, 'dida-hour-label dida-time-head dida-week-number-head', () => {
       new WeeklyReportModal(this.app, this.plugin, this.selectedDate).open();
     }, `创建或打开 ${dayWeekInfo.year} 年第 ${dayWeekInfo.week} 周周报`);
-    safeText(grid, 'div', `${formatDateLabel(this.selectedDate)} · 拖动空白时间段创建任务`, 'dida-hour-label dida-time-hint');
+    safeText(grid, 'div', `${formatDateLabel(this.selectedDate)} · 拖动空白时段创建任务`, 'dida-hour-label dida-time-hint');
+
+    const allDayTasks = this.plugin.getAllDayTasksForDate(dayKey);
+    if (allDayTasks.length) {
+      safeText(grid, 'div', '全天', 'dida-day-allday-label');
+      const allDayCell = grid.createDiv({ cls: 'dida-day-allday-cell' });
+      this.attachTaskDropTarget(allDayCell, this.selectedDate);
+      for (const task of allDayTasks) this.renderAllDayChip(allDayCell, task);
+    }
+
     for (let minute = 6 * 60; minute < 23 * 60; minute += 30) {
-      const label = minute % 60 === 0 ? `${String(Math.floor(minute / 60)).padStart(2, '0')}:00` : '';
-      safeText(grid, 'div', label, 'dida-hour-label');
-      const slot = grid.createDiv({ cls: 'dida-time-slot dida-hour-slot' });
+      const isHalf = minute % 60 !== 0;
+      const label = isHalf ? '' : `${String(Math.floor(minute / 60)).padStart(2, '0')}:00`;
+      safeText(grid, 'div', label, `dida-hour-label ${isHalf ? 'is-half' : ''}`);
+      const slot = grid.createDiv({ cls: `dida-time-slot dida-hour-slot ${isHalf ? 'is-half' : ''}` });
       slot.dataset.date = dayKey;
       slot.dataset.minute = String(minute);
-      this.attachTaskDropTarget(slot, this.selectedDate, minute);
-      const scheduled = this.plugin.getTasksForDate(dayKey).filter(task => {
-        const value = task.startDate || task.dueDate;
-        if (!value || task.isAllDay) return false;
-        const parsed = new Date(value);
-        return !Number.isNaN(parsed.getTime()) && localDateString(parsed) === dayKey && Math.floor((parsed.getHours() * 60 + parsed.getMinutes()) / 30) * 30 === minute;
-      });
-      for (const task of scheduled) {
-        const event = safeText(slot, 'span', task.title || '任务', 'dida-time-event');
-        this.attachTaskDragSource(event, task);
-      }
+      slot.dataset.didaDropDate = dayKey;
+      slot.dataset.didaDropMinute = String(minute);
+      if (isToday) this.attachNowIndicator(slot, nowMinutes, minute);
+      const scheduled = this.plugin.getTimedTasksForSlot(dayKey, minute);
+      for (const task of scheduled) this.renderTimeEvent(slot, task, true);
     }
+    this.attachTimeGridDropTarget(grid);
     this.attachTimeRangeCreation(grid);
+    this.scrollTimeline(grid, 6, 23, isToday);
   }
 
   attachTaskDragSource(element, task) {
@@ -1062,6 +1423,17 @@ class DidaCalendarView extends ItemView {
       element.addClass('is-dragging');
     });
     element.addEventListener('dragend', () => element.removeClass('is-dragging'));
+  }
+
+  async handleTaskDrop(taskId, date, minute = null) {
+    if (!taskId || !date) return;
+    const task = this.plugin.getTaskById(taskId);
+    if (!task) return new Notice('没有找到这条任务，请先刷新任务列表。');
+    await this.plugin.moveTaskToDate(task, date, minute);
+    this.selectedDate = dateOnly(date);
+    this.displayDate = new Date(this.selectedDate);
+    await this.persistSelectedDate();
+    this.render();
   }
 
   attachTaskDropTarget(element, date, minute = null) {
@@ -1078,45 +1450,85 @@ class DidaCalendarView extends ItemView {
       event.preventDefault();
       element.removeClass('is-drop-target');
       const taskId = event.dataTransfer?.getData('application/x-dida-task-id') || event.dataTransfer?.getData('text/plain');
-      if (!taskId) return;
-      const task = (this.plugin.settings.cachedTasks || []).find(item => item.id === taskId);
-      if (!task) return new Notice('没有找到这条任务，请先刷新任务列表。');
-      await this.plugin.moveTaskToDate(task, date, minute);
-      this.selectedDate = dateOnly(date);
-      this.displayDate = new Date(this.selectedDate);
-      await this.persistSelectedDate();
-      this.render();
+      await this.handleTaskDrop(taskId, date, minute);
+    });
+  }
+
+  attachTimeGridDropTarget(grid) {
+    let activeSlot = null;
+    const clearActive = () => {
+      if (activeSlot) {
+        activeSlot.removeClass('is-drop-target');
+        activeSlot = null;
+      }
+    };
+    grid.addEventListener('dragover', event => {
+      if (!event.dataTransfer) return;
+      const slot = event.target?.closest?.('.dida-time-slot');
+      if (!slot || !grid.contains(slot)) {
+        clearActive();
+        return;
+      }
+      event.preventDefault();
+      event.dataTransfer.dropEffect = 'move';
+      if (activeSlot !== slot) {
+        clearActive();
+        activeSlot = slot;
+        activeSlot.addClass('is-drop-target');
+      }
+    });
+    grid.addEventListener('dragleave', event => {
+      if (activeSlot && (!event.relatedTarget || !grid.contains(event.relatedTarget))) clearActive();
+    });
+    grid.addEventListener('drop', async event => {
+      const slot = event.target?.closest?.('.dida-time-slot');
+      clearActive();
+      if (!slot || !grid.contains(slot)) return;
+      event.preventDefault();
+      const date = parseLocalDate(slot.dataset.date);
+      const minute = Number(slot.dataset.minute);
+      const taskId = event.dataTransfer?.getData('application/x-dida-task-id') || event.dataTransfer?.getData('text/plain');
+      await this.handleTaskDrop(taskId, date, Number.isFinite(minute) ? minute : null);
     });
   }
 
   attachTimeRangeCreation(grid) {
     let drag = null;
+    let cachedSlots = [];
+    const slotTimestamp = element => {
+      const date = parseLocalDate(element?.dataset?.date);
+      const minute = Number(element?.dataset?.minute);
+      if (!date || !Number.isFinite(minute)) return null;
+      date.setHours(Math.floor(minute / 60), minute % 60, 0, 0);
+      return date.getTime();
+    };
     const readSlot = (x, y) => {
       const element = document.elementFromPoint(x, y)?.closest('.dida-time-slot');
       if (!element || !grid.contains(element)) return null;
-      const date = parseLocalDate(element.dataset.date);
-      const minute = Number(element.dataset.minute);
-      if (!date || !Number.isFinite(minute)) return null;
-      date.setHours(Math.floor(minute / 60), minute % 60, 0, 0);
-      return { date, timestamp: date.getTime() };
+      const timestamp = slotTimestamp(element);
+      return timestamp === null ? null : { timestamp };
     };
     const updateSelection = () => {
       const low = Math.min(drag.start.timestamp, drag.end.timestamp);
       const high = Math.max(drag.start.timestamp, drag.end.timestamp);
-      grid.querySelectorAll('.dida-time-slot').forEach(slot => {
-        const date = parseLocalDate(slot.dataset.date);
-        const minute = Number(slot.dataset.minute);
-        if (!date) return;
-        date.setHours(Math.floor(minute / 60), minute % 60, 0, 0);
-        const timestamp = date.getTime();
-        slot.toggleClass('is-time-selected', timestamp >= low && timestamp <= high);
-      });
+      for (const entry of cachedSlots) {
+        entry.el.toggleClass('is-time-selected', entry.ts >= low && entry.ts <= high);
+      }
+    };
+    const clearSelection = () => {
+      for (const entry of cachedSlots) entry.el.removeClass('is-time-selected');
+      cachedSlots = [];
     };
     grid.addEventListener('pointerdown', event => {
       if (event.button !== undefined && event.button !== 0) return;
-      if (event.target.closest?.('.dida-time-event')) return; // existing task chips use native drag-and-drop
+      if (event.target.closest?.('.dida-time-event, .dida-allday-chip')) return; // existing task chips use native drag-and-drop
       const point = readSlot(event.clientX, event.clientY);
       if (!point) return;
+      cachedSlots = [];
+      grid.querySelectorAll('.dida-time-slot').forEach(slot => {
+        const ts = slotTimestamp(slot);
+        if (ts !== null) cachedSlots.push({ el: slot, ts });
+      });
       drag = { start: point, end: point, pointerId: event.pointerId };
       event.preventDefault();
       try { event.target.setPointerCapture?.(event.pointerId); } catch (_) { /* pointer capture is optional */ }
@@ -1126,16 +1538,17 @@ class DidaCalendarView extends ItemView {
       if (!drag || event.pointerId !== drag.pointerId) return;
       const point = readSlot(event.clientX, event.clientY);
       if (!point) return;
+      if (point.timestamp === drag.end.timestamp) return;
       drag.end = point;
       updateSelection();
     });
     const finish = event => {
       if (!drag || (event.pointerId !== undefined && event.pointerId !== drag.pointerId)) return;
       const first = Math.min(drag.start.timestamp, drag.end.timestamp);
-      let last = Math.max(drag.start.timestamp, drag.end.timestamp);
-      if (last === first) last = first + 30 * 60 * 1000;
+      // End time covers the full final 30-minute slot (single-click = 30m, 10:00..11:00 = 10:00–11:30).
+      const last = Math.max(drag.start.timestamp, drag.end.timestamp) + 30 * 60 * 1000;
       drag = null;
-      grid.querySelectorAll('.dida-time-slot.is-time-selected').forEach(slot => slot.removeClass('is-time-selected'));
+      clearSelection();
       const startValue = localDateTimeInput(new Date(first));
       const endValue = localDateTimeInput(new Date(last));
       const startDate = new Date(first);
@@ -1148,7 +1561,19 @@ class DidaCalendarView extends ItemView {
     grid.addEventListener('pointercancel', event => {
       if (!drag || event.pointerId !== drag.pointerId) return;
       drag = null;
-      grid.querySelectorAll('.dida-time-slot.is-time-selected').forEach(slot => slot.removeClass('is-time-selected'));
+      clearSelection();
+    });
+  }
+
+  sortTasksForList(tasks) {
+    return tasks.slice().sort((a, b) => {
+      const doneDiff = (this.isTaskDone(a) ? 1 : 0) - (this.isTaskDone(b) ? 1 : 0);
+      if (doneDiff) return doneDiff;
+      const timeDiff = this.monthChipSortValue(a) - this.monthChipSortValue(b);
+      if (timeDiff) return timeDiff;
+      const prioDiff = Number(b.priority || 0) - Number(a.priority || 0);
+      if (prioDiff) return prioDiff;
+      return String(a.title || '').localeCompare(String(b.title || ''));
     });
   }
 
@@ -1158,56 +1583,83 @@ class DidaCalendarView extends ItemView {
     const header = section.createDiv({ cls: 'dida-task-section-header' });
     const titleWrap = header.createDiv();
     safeText(titleWrap, 'div', formatDateLabel(this.selectedDate), 'dida-selected-date');
-    safeText(titleWrap, 'div', `${info.year} 年第 ${info.week} 周 · 点任务改时间，拖动可改日期`, 'dida-selected-subtitle');
+    safeText(titleWrap, 'div', `${info.year} 年第 ${info.week} 周 · 点任务编辑，拖动改日期`, 'dida-selected-subtitle');
     makeButton(header, '＋ 添加任务', 'dida-add-button', () => new AddTaskModal(this.app, this.plugin, this.selectedDate).open());
-    const tasks = this.plugin.getTasksForDate(localDateString(this.selectedDate));
-    const completed = tasks.filter(task => Number(task.status) === 2 || task.completed === true).length;
+    const dateKey = localDateString(this.selectedDate);
+    const tasks = this.plugin.getTasksForDate(dateKey);
+    const completed = tasks.filter(task => this.isTaskDone(task)).length;
     const summary = section.createDiv({ cls: 'dida-task-summary' });
-    safeText(summary, 'span', `${tasks.length - completed} 项未完成`);
-    safeText(summary, 'span', `${completed} 项已完成`);
-    const legend = section.createDiv({ cls: 'dida-task-legend' });
-    safeText(legend, 'span', '● 清单颜色');
-    safeText(legend, 'span', '● 灰色表示已完成');
+    safeText(summary, 'span', `${tasks.length - completed} 项待办`, 'dida-summary-pill');
+    if (completed > 0) safeText(summary, 'span', `${completed} 项已完成`, 'dida-summary-pill is-muted');
 
     const list = section.createDiv({ cls: 'dida-task-list' });
     if (!tasks.length) {
-      safeText(list, 'div', '这一天还没有任务\n点击「添加任务」开始安排', 'dida-empty-state');
+      const hasFilter = Boolean(this.plugin.getActiveProjectFilterSet());
+      safeText(list, 'div', hasFilter ? '当前筛选清单在这一天没有任务\n点上方「全部」查看所有清单' : '这一天还没有任务\n点击「添加任务」开始安排', 'dida-empty-state');
     } else {
-      tasks.sort((a, b) => String(a.startDate || a.dueDate || '').localeCompare(String(b.startDate || b.dueDate || '')));
-      for (const task of tasks) this.renderTaskRow(list, task);
+      for (const task of this.sortTasksForList(tasks)) this.renderTaskRow(list, task);
     }
   }
 
-  renderTaskRow(parent, task) {
-    const done = Number(task.status) === 2 || task.completed === true;
-    const row = parent.createDiv({ cls: `dida-task-row ${done ? 'is-complete' : ''}` });
-    const projectColor = sanitizeProjectColor(task.projectColor || this.plugin.getProjectColor(task.projectId));
+  priorityClass(priority) {
+    const value = Number(priority || 0);
+    if (value >= 5) return 'is-priority-high';
+    if (value >= 3) return 'is-priority-med';
+    if (value >= 1) return 'is-priority-low';
+    return '';
+  }
+
+  renderTaskRow(parent, task, options = {}) {
+    const done = this.isTaskDone(task);
+    const showDesc = options.showDesc !== false;
+    const showDate = Boolean(options.showDate);
+    const onTagClick = typeof options.onTagClick === 'function' ? options.onTagClick : null;
+    const row = parent.createDiv({ cls: `dida-task-row ${done ? 'is-complete' : ''} ${options.compact ? 'is-compact' : ''}`.trim() });
+    const projectColor = this.resolveTaskColor(task);
     if (projectColor && !done) row.style.setProperty('--dida-project-color', projectColor);
     row.setAttribute('aria-label', '拖动任务可调整日期');
     this.attachTaskDragSource(row, task);
-    const check = makeButton(row, done ? '✓' : '', `dida-task-check ${done ? 'is-checked' : ''}`, event => {
+    const prioCls = done ? '' : this.priorityClass(task.priority);
+    const check = makeButton(row, done ? '✓' : '', `dida-task-check ${done ? 'is-checked' : ''} ${prioCls}`.trim(), event => {
       event?.stopPropagation?.();
       void this.markTaskDone(task);
     }, done ? '已完成' : '完成任务');
     const body = row.createDiv({ cls: 'dida-task-main' });
     safeText(body, 'div', task.title || '未命名任务', 'dida-task-title');
-    const descText = String(task.desc ?? task.content ?? '').trim();
-    if (descText) {
-      const firstLine = descText.split('\n').map(line => line.trim()).find(Boolean) || '';
-      safeText(body, 'div', firstLine.length > 60 ? `${firstLine.slice(0, 60)}…` : firstLine, 'dida-task-desc');
+    if (showDesc) {
+      const descText = String(task.desc ?? task.content ?? '').trim();
+      if (descText) {
+        const firstLine = descText.split('\n').map(line => line.trim()).find(Boolean) || '';
+        safeText(body, 'div', firstLine.length > 60 ? `${firstLine.slice(0, 60)}…` : firstLine, 'dida-task-desc');
+      }
     }
     const meta = body.createDiv({ cls: 'dida-task-meta' });
     const projectDot = meta.createSpan({ cls: `dida-project-dot ${done ? 'is-complete' : ''}` });
     if (projectColor && !done) projectDot.style.backgroundColor = projectColor;
-    const timeValue = task.startDate || task.dueDate;
-    let timeLabel = '全天';
-    if (timeValue && !task.isAllDay) {
-      const parsed = new Date(timeValue);
-      if (!Number.isNaN(parsed.getTime())) timeLabel = parsed.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    const timeLabel = task.isAllDay ? '全天' : (this.taskTimeRangeLabel(task) || '全天');
+    const dateKey = getTaskCalendarDate(task) || calendarDateKey(task.completedTime);
+    let prefix = timeLabel;
+    if (showDate && dateKey) {
+      const parsedDate = parseLocalDate(dateKey);
+      const shortDate = parsedDate ? `${parsedDate.getMonth() + 1}月${parsedDate.getDate()}日` : dateKey;
+      prefix = timeLabel === '全天' ? shortDate : `${shortDate} ${timeLabel}`;
+    } else if (showDate) {
+      prefix = '无日期';
     }
-    safeText(meta, 'span', `${timeLabel} · ${task.projectName || '滴答清单'}`);
+    safeText(meta, 'span', `${prefix} · ${task.projectName || '滴答清单'}`);
     const repeatText = formatRepeatRule(task.repeatFlag);
     if (repeatText) safeText(meta, 'span', `↻ ${repeatText}`, 'dida-task-repeat');
+    const tags = normalizeTaskTags(task.tags);
+    for (const tag of tags) {
+      if (onTagClick) {
+        makeButton(meta, `#${tag}`, 'dida-task-tag is-clickable', event => {
+          event?.stopPropagation?.();
+          onTagClick(tag);
+        }, `按标签筛选：#${tag}`);
+      } else {
+        safeText(meta, 'span', `#${tag}`, 'dida-task-tag');
+      }
+    }
     const link = this.plugin.settings.taskNoteLinks?.[task.id];
     if (link) {
       const noteLink = makeButton(meta, `↗ ${link.title || link.path}`, 'dida-task-note-indicator', event => {
@@ -1222,6 +1674,614 @@ class DidaCalendarView extends ItemView {
     });
   }
 
+  getSummaryFilterState() {
+    const base = Object.assign({}, DEFAULT_SUMMARY_FILTER, this.plugin.settings.summaryFilter || {});
+    return base;
+  }
+
+  updateSummaryFilter(patch) {
+    const next = Object.assign({}, this.getSummaryFilterState(), patch);
+    this.plugin.settings.summaryFilter = next;
+    void this.plugin.saveSettings();
+    this.render();
+  }
+
+  isSummaryFilterModified(filter) {
+    return filter.rangePreset !== DEFAULT_SUMMARY_FILTER.rangePreset
+      || Boolean(filter.projectId)
+      || Boolean(filter.tag)
+      || filter.status !== DEFAULT_SUMMARY_FILTER.status
+      || filter.priority !== DEFAULT_SUMMARY_FILTER.priority;
+  }
+
+  collectSummaryTasks(filter, range) {
+    const byId = new Map();
+    for (const task of this.plugin.settings.cachedTasks || []) {
+      if (task && task.id) byId.set(task.id, task);
+    }
+    if (filter.status !== 'open' && range.startKey && range.endKey) {
+      const completed = this.plugin.getCachedCompletedTasksForRange(range.startKey, range.endKey);
+      for (const task of completed) {
+        if (!task || !task.id) continue;
+        if (!byId.has(task.id)) byId.set(task.id, task);
+        else {
+          const existing = byId.get(task.id);
+          if (!this.isTaskDone(existing)) byId.set(task.id, { ...existing, ...task, status: 2, completed: true });
+        }
+      }
+    }
+    const allTasks = [...byId.values()];
+    const filtered = allTasks.filter(task => {
+      if (!taskMatchesSummaryRange(task, range.startKey, range.endKey)) return false;
+      if (filter.projectId && task.projectId !== filter.projectId) return false;
+      const done = this.isTaskDone(task);
+      if (filter.status === 'open' && done) return false;
+      if (filter.status === 'completed' && !done) return false;
+      if (filter.priority && filter.priority !== 'all' && String(Number(task.priority || 0)) !== String(filter.priority)) return false;
+      if (filter.tag) {
+        const tags = normalizeTaskTags(task.tags);
+        if (filter.tag === '__untagged__') {
+          if (tags.length) return false;
+        } else if (!tags.includes(filter.tag)) {
+          return false;
+        }
+      }
+      return true;
+    });
+    return { allTasks, filtered };
+  }
+
+  groupSummaryTasks(tasks, groupBy) {
+    const sorted = this.sortTasksForList(tasks);
+    if (groupBy === 'none') {
+      return [{ key: 'all', title: '全部任务', color: '', tasks: sorted }];
+    }
+    const buckets = new Map();
+    const pushBucket = (key, title, color, task) => {
+      let bucket = buckets.get(key);
+      if (!bucket) {
+        bucket = { key, title, color: color || '', tasks: [] };
+        buckets.set(key, bucket);
+      }
+      bucket.tasks.push(task);
+    };
+    if (groupBy === 'project') {
+      for (const task of sorted) {
+        const key = task.projectId || '__other__';
+        const project = (this.plugin.settings.cachedProjects || []).find(p => p.id === task.projectId);
+        const title = task.projectName || project?.name || '其他清单';
+        const color = this.resolveTaskColor(task);
+        pushBucket(key, title, color, task);
+      }
+      return [...buckets.values()].sort((a, b) => a.title.localeCompare(b.title));
+    }
+    if (groupBy === 'date') {
+      for (const task of sorted) {
+        const key = getTaskCalendarDate(task) || calendarDateKey(task.completedTime) || '9999-99-99';
+        const parsed = key !== '9999-99-99' ? parseLocalDate(key) : null;
+        const title = parsed ? formatDateLabel(parsed) : '无日期';
+        pushBucket(key, title, '', task);
+      }
+      return [...buckets.values()].sort((a, b) => a.key.localeCompare(b.key));
+    }
+    if (groupBy === 'tag') {
+      for (const task of sorted) {
+        const tags = normalizeTaskTags(task.tags);
+        if (!tags.length) {
+          pushBucket('__untagged__', '无标签', '', task);
+        } else {
+          for (const tag of tags) pushBucket(`tag:${tag}`, `#${tag}`, '', task);
+        }
+      }
+      return [...buckets.values()].sort((a, b) => {
+        if (a.key === '__untagged__') return 1;
+        if (b.key === '__untagged__') return -1;
+        return a.title.localeCompare(b.title);
+      });
+    }
+    if (groupBy === 'priority') {
+      const meta = {
+        5: { key: 'p5', title: '高优先级', color: '#e05a47', order: 0 },
+        3: { key: 'p3', title: '中优先级', color: '#e89c38', order: 1 },
+        1: { key: 'p1', title: '低优先级', color: '#4b96e6', order: 2 },
+        0: { key: 'p0', title: '普通优先级', color: '', order: 3 },
+      };
+      for (const task of sorted) {
+        const p = Number(task.priority || 0);
+        const info = p >= 5 ? meta[5] : p >= 3 ? meta[3] : p >= 1 ? meta[1] : meta[0];
+        pushBucket(info.key, info.title, info.color, task);
+      }
+      const order = { p5: 0, p3: 1, p1: 2, p0: 3 };
+      return [...buckets.values()].sort((a, b) => (order[a.key] ?? 9) - (order[b.key] ?? 9));
+    }
+    return [{ key: 'all', title: '全部任务', color: '', tasks: sorted }];
+  }
+
+  buildSummaryMarkdown(title, range, filter, groups, totalCount, completedCount) {
+    const lines = [
+      `## ${title}（${range.label}）`,
+      '',
+      `> 共 ${totalCount} 项 · 已完成 ${completedCount} 项 · 待办 ${totalCount - completedCount} 项`,
+      '',
+    ];
+    for (const group of groups) {
+      if (filter.groupBy !== 'none') lines.push(`### ${group.title}（${group.tasks.length}）`, '');
+      for (const task of group.tasks) {
+        const done = this.isTaskDone(task);
+        const tags = normalizeTaskTags(task.tags).map(t => `#${t}`).join(' ');
+        const dateKey = getTaskCalendarDate(task) || calendarDateKey(task.completedTime);
+        const suffixParts = [];
+        if (dateKey && filter.groupBy !== 'date') suffixParts.push(dateKey);
+        if (task.projectName && filter.groupBy !== 'project') suffixParts.push(task.projectName);
+        if (tags) suffixParts.push(tags);
+        const suffix = suffixParts.length ? ` （${suffixParts.join(' · ')}）` : '';
+        lines.push(`- [${done ? 'x' : ' '}] ${String(task.title || '未命名任务').replace(/[\r\n]+/g, ' ')}${suffix}`);
+        if (filter.showDesc) {
+          const desc = String(task.desc ?? task.content ?? '').trim();
+          if (desc) {
+            const first = desc.split('\n').map(l => l.trim()).find(Boolean);
+            if (first) lines.push(`  > ${first}`);
+          }
+        }
+      }
+      lines.push('');
+    }
+    return lines.join('\n').trim() + '\n';
+  }
+
+  renderSummary(parent) {
+    const filter = this.getSummaryFilterState();
+    const activePreset = this.getActiveCustomView()
+      || (filter.activePresetId ? (this.plugin.settings.customViews || []).find(v => v && v.id === filter.activePresetId) : null);
+    const range = resolveSummaryDateRange(filter, new Date());
+
+    // Fetch completed tasks for the active date range in background when status includes completed.
+    let loadingCompleted = false;
+    if (filter.status !== 'open' && range.startKey && range.endKey && this.plugin.api.getToken()) {
+      loadingCompleted = this.plugin.ensureCompletedTasksForRange(range.startKey, range.endKey);
+    }
+
+    const { allTasks, filtered } = this.collectSummaryTasks(filter, range);
+    const projects = this.plugin.getTaskProjects();
+    const allTags = this.plugin.getAllTags(allTasks);
+    const completedCount = filtered.filter(t => this.isTaskDone(t)).length;
+    const groups = this.groupSummaryTasks(filtered, filter.groupBy);
+
+    const wrap = parent.createDiv({ cls: 'dida-summary-view' });
+
+    // Top summary header
+    const head = wrap.createDiv({ cls: 'dida-summary-header' });
+    const titleBox = head.createDiv({ cls: 'dida-summary-title-wrap' });
+    const headingText = activePreset?.name || '摘要';
+    safeText(titleBox, 'div', headingText, 'dida-summary-title');
+    const headActions = head.createDiv({ cls: 'dida-summary-actions' });
+    makeButton(headActions, '保存视图', 'dida-summary-action-pill', () => {
+      new SaveCustomViewModal(this.app, this.plugin, filter, activePreset).open();
+    }, '将当前筛选保存为自定义视图');
+    makeButton(headActions, '复制 MD', 'dida-summary-action-pill', async () => {
+      const md = this.buildSummaryMarkdown(headingText, range, filter, groups, filtered.length, completedCount);
+      try {
+        await navigator.clipboard.writeText(md);
+        new Notice(`已复制摘要 Markdown（${filtered.length} 项任务）。`);
+      } catch (_) {
+        new Notice('无法写入剪贴板，请检查系统剪贴板权限。');
+      }
+    }, '复制当前摘要为 Markdown');
+
+    // Saved custom views quick switcher (when in summary mode and presets exist)
+    const customViews = this.plugin.settings.customViews || [];
+    if (customViews.length) {
+      const presetBar = wrap.createDiv({ cls: 'dida-summary-presets' });
+      makeButton(presetBar, '默认摘要', `dida-filter-pill ${!activePreset ? 'is-active' : ''}`, () => {
+        this.mode = 'summary';
+        this.plugin.settings.selectedView = 'summary';
+        this.plugin.settings.summaryFilter = { ...DEFAULT_SUMMARY_FILTER };
+        void this.plugin.saveSettings();
+        this.render();
+      });
+      for (const preset of customViews) {
+        const isActive = activePreset?.id === preset.id;
+        makeButton(presetBar, preset.name || '未命名视图', `dida-filter-pill ${isActive ? 'is-active' : ''}`, () => {
+          this.plugin.applySummaryPreset(preset, true);
+          this.mode = preset.pinned ? `custom:${preset.id}` : 'summary';
+          this.plugin.settings.selectedView = this.mode;
+          void this.plugin.saveSettings();
+          this.render();
+        });
+      }
+    }
+
+    // Filter pill bar inspired by TickTick Summary view
+    const filterBar = wrap.createDiv({ cls: 'dida-summary-filters' });
+
+    // 1. Date range pill
+    const datePill = filterBar.createDiv({ cls: `dida-summary-select-pill ${filter.rangePreset !== 'all' ? 'is-tinted' : ''}` });
+    const dateSelect = datePill.createEl('select', { cls: 'dida-summary-select' });
+    dateSelect.setAttribute('aria-label', '选择日期范围');
+    const rangeOptions = [
+      ['today', `今天（${resolveSummaryDateRange({ rangePreset: 'today' }).label}）`],
+      ['week', `${resolveSummaryDateRange({ rangePreset: 'week' }).label} · 本周`],
+      ['last7', `${resolveSummaryDateRange({ rangePreset: 'last7' }).label} · 近7天`],
+      ['month', `${resolveSummaryDateRange({ rangePreset: 'month' }).label} · 本月`],
+      ['lastMonth', `${resolveSummaryDateRange({ rangePreset: 'lastMonth' }).label} · 上月`],
+      ['all', '全部日期'],
+      ['custom', filter.rangePreset === 'custom' ? `${range.label} · 自定义` : '自定义范围…'],
+    ];
+    for (const [val, label] of rangeOptions) {
+      const opt = dateSelect.createEl('option', { text: label });
+      opt.value = val;
+    }
+    dateSelect.value = filter.rangePreset || 'week';
+    dateSelect.addEventListener('change', () => {
+      const val = dateSelect.value;
+      const patch = { rangePreset: val, activePresetId: '' };
+      if (val === 'custom' && (!filter.customStart || !filter.customEnd)) {
+        const def = resolveSummaryDateRange({ rangePreset: 'week' });
+        patch.customStart = def.startKey;
+        patch.customEnd = def.endKey;
+      }
+      this.updateSummaryFilter(patch);
+    });
+
+    // 2. Project list pill
+    const activeProject = projects.find(p => p.id === filter.projectId);
+    const projectPill = filterBar.createDiv({ cls: `dida-summary-select-pill ${activeProject ? 'is-tinted' : ''}` });
+    if (activeProject) {
+      const pColor = sanitizeProjectColor(activeProject.color);
+      if (pColor) projectPill.style.setProperty('--dida-project-color', pColor);
+      projectPill.createSpan({ cls: 'dida-filter-dot' });
+    }
+    const projectSelect = projectPill.createEl('select', { cls: 'dida-summary-select' });
+    projectSelect.setAttribute('aria-label', '按清单筛选');
+    const allProjOpt = projectSelect.createEl('option', { text: '所有清单' });
+    allProjOpt.value = '';
+    for (const project of projects) {
+      const opt = projectSelect.createEl('option', { text: project.name || project.id });
+      opt.value = project.id;
+    }
+    projectSelect.value = filter.projectId || '';
+    projectSelect.addEventListener('change', () => {
+      this.updateSummaryFilter({ projectId: projectSelect.value, activePresetId: '' });
+    });
+
+    // 3. Tag pill
+    const tagPill = filterBar.createDiv({ cls: `dida-summary-select-pill ${filter.tag ? 'is-tinted' : ''}` });
+    const tagSelect = tagPill.createEl('select', { cls: 'dida-summary-select' });
+    tagSelect.setAttribute('aria-label', '按标签筛选');
+    const allTagOpt = tagSelect.createEl('option', { text: '所有标签' });
+    allTagOpt.value = '';
+    const untaggedOpt = tagSelect.createEl('option', { text: '无标签' });
+    untaggedOpt.value = '__untagged__';
+    for (const tag of allTags) {
+      const opt = tagSelect.createEl('option', { text: `#${tag}` });
+      opt.value = tag;
+    }
+    if (filter.tag && filter.tag !== '__untagged__' && !allTags.includes(filter.tag)) {
+      const opt = tagSelect.createEl('option', { text: `#${filter.tag}` });
+      opt.value = filter.tag;
+    }
+    tagSelect.value = filter.tag || '';
+    tagSelect.addEventListener('change', () => {
+      this.updateSummaryFilter({ tag: tagSelect.value, activePresetId: '' });
+    });
+
+    // 4. Status pill
+    const statusPill = filterBar.createDiv({ cls: `dida-summary-select-pill ${filter.status !== 'all' ? 'is-tinted' : ''}` });
+    const statusSelect = statusPill.createEl('select', { cls: 'dida-summary-select' });
+    statusSelect.setAttribute('aria-label', '按状态筛选');
+    for (const [val, label] of [['all', '所有状态'], ['open', '未完成'], ['completed', '已完成']]) {
+      const opt = statusSelect.createEl('option', { text: label });
+      opt.value = val;
+    }
+    statusSelect.value = filter.status || 'all';
+    statusSelect.addEventListener('change', () => {
+      this.updateSummaryFilter({ status: statusSelect.value, activePresetId: '' });
+    });
+
+    // 5. More toggle pill
+    const moreActive = this._summaryMoreOpen || filter.priority !== 'all' || filter.groupBy !== 'project';
+    makeButton(filterBar, `更多 ${this._summaryMoreOpen ? '▴' : '▾'}`, `dida-summary-more-btn ${moreActive ? 'is-active' : ''}`, () => {
+      this._summaryMoreOpen = !this._summaryMoreOpen;
+      this.render();
+    }, '优先级、分组方式与显示设置');
+
+    // 6. Reset circular × button (matches TickTick Summary bar)
+    if (this.isSummaryFilterModified(filter)) {
+      makeButton(filterBar, '×', 'dida-summary-reset', () => {
+        this.mode = 'summary';
+        this.plugin.settings.selectedView = 'summary';
+        this.updateSummaryFilter({
+          rangePreset: DEFAULT_SUMMARY_FILTER.rangePreset,
+          customStart: '',
+          customEnd: '',
+          projectId: '',
+          tag: '',
+          status: 'all',
+          priority: 'all',
+          activePresetId: '',
+        });
+      }, '重置所有筛选条件');
+    }
+
+    // Inline custom date range picker when rangePreset === 'custom'
+    if (filter.rangePreset === 'custom') {
+      const customRow = wrap.createDiv({ cls: 'dida-summary-custom-dates' });
+      const startInput = customRow.createEl('input', { cls: 'dida-summary-date-input' });
+      startInput.type = 'date';
+      startInput.value = range.startKey;
+      safeText(customRow, 'span', '—', 'dida-summary-date-sep');
+      const endInput = customRow.createEl('input', { cls: 'dida-summary-date-input' });
+      endInput.type = 'date';
+      endInput.value = range.endKey;
+      startInput.addEventListener('change', () => {
+        if (startInput.value) this.updateSummaryFilter({ customStart: startInput.value, activePresetId: '' });
+      });
+      endInput.addEventListener('change', () => {
+        if (endInput.value) this.updateSummaryFilter({ customEnd: endInput.value, activePresetId: '' });
+      });
+    }
+
+    // Expandable "更多" panel
+    if (this._summaryMoreOpen) {
+      const panel = wrap.createDiv({ cls: 'dida-summary-more-panel' });
+      const prioRow = panel.createDiv({ cls: 'dida-summary-more-row' });
+      safeText(prioRow, 'span', '优先级', 'dida-summary-more-label');
+      const prioBtns = prioRow.createDiv({ cls: 'dida-summary-more-pills' });
+      for (const [val, label] of [['all', '全部'], ['5', '高'], ['3', '中'], ['1', '低'], ['0', '普通']]) {
+        makeButton(prioBtns, label, `dida-filter-pill ${String(filter.priority) === val ? 'is-active' : ''}`, () => {
+          this.updateSummaryFilter({ priority: val, activePresetId: '' });
+        });
+      }
+
+      const groupRow = panel.createDiv({ cls: 'dida-summary-more-row' });
+      safeText(groupRow, 'span', '分组', 'dida-summary-more-label');
+      const groupBtns = groupRow.createDiv({ cls: 'dida-summary-more-pills' });
+      for (const [val, label] of [['project', '按清单'], ['date', '按日期'], ['tag', '按标签'], ['priority', '按优先级'], ['none', '不分组']]) {
+        makeButton(groupBtns, label, `dida-filter-pill ${filter.groupBy === val ? 'is-active' : ''}`, () => {
+          this.updateSummaryFilter({ groupBy: val });
+        });
+      }
+
+      const optRow = panel.createDiv({ cls: 'dida-summary-more-row' });
+      safeText(optRow, 'span', '显示', 'dida-summary-more-label');
+      const optBtns = optRow.createDiv({ cls: 'dida-summary-more-pills' });
+      makeButton(optBtns, filter.showDesc ? '✓ 显示描述' : '显示描述', `dida-filter-pill ${filter.showDesc ? 'is-active' : ''}`, () => {
+        this.updateSummaryFilter({ showDesc: !filter.showDesc });
+      });
+      makeButton(optBtns, '管理顶部视图…', 'dida-filter-pill', () => {
+        new CustomizeViewsModal(this.app, this.plugin).open();
+      });
+    }
+
+    // Stats & thin progress bar
+    const statsBar = wrap.createDiv({ cls: 'dida-summary-stats' });
+    const statsLeft = statsBar.createDiv({ cls: 'dida-summary-stats-pills' });
+    safeText(statsLeft, 'span', `共 ${filtered.length} 项`, 'dida-summary-pill');
+    safeText(statsLeft, 'span', `${filtered.length - completedCount} 待办`, 'dida-summary-pill');
+    if (completedCount > 0) safeText(statsLeft, 'span', `${completedCount} 已完成`, 'dida-summary-pill is-muted');
+    if (loadingCompleted) safeText(statsBar, 'span', '正在加载已完成…', 'dida-summary-loading');
+    else if (filtered.length > 0 && filter.status === 'all') {
+      const pct = Math.round((completedCount / filtered.length) * 100);
+      safeText(statsBar, 'span', `${pct}%`, 'dida-summary-pct');
+    }
+    if (filtered.length > 0 && filter.status === 'all') {
+      const track = wrap.createDiv({ cls: 'dida-summary-progress' });
+      const fill = track.createDiv({ cls: 'dida-summary-progress-fill' });
+      fill.style.width = `${Math.round((completedCount / filtered.length) * 100)}%`;
+    }
+
+    // Grouped task body
+    const body = wrap.createDiv({ cls: 'dida-summary-body' });
+    if (!filtered.length) {
+      safeText(body, 'div', loadingCompleted ? '正在拉取该时间段内的已完成任务…' : '当前筛选条件下暂无任务\n可以切换日期范围或点右侧 × 重置筛选', 'dida-empty-state');
+      return;
+    }
+
+    for (const group of groups) {
+      const groupWrap = body.createDiv({ cls: 'dida-summary-group' });
+      const isCollapsed = this._collapsedSummaryGroups.has(group.key);
+      if (filter.groupBy !== 'none') {
+        const gHead = makeButton(groupWrap, '', 'dida-summary-group-head', () => {
+          if (this._collapsedSummaryGroups.has(group.key)) this._collapsedSummaryGroups.delete(group.key);
+          else this._collapsedSummaryGroups.add(group.key);
+          this.render();
+        });
+        safeText(gHead, 'span', isCollapsed ? '▸' : '▾', 'dida-filter-caret');
+        if (group.color) {
+          const dot = gHead.createSpan({ cls: 'dida-filter-dot' });
+          dot.style.setProperty('--dida-project-color', group.color);
+        }
+        safeText(gHead, 'span', group.title, 'dida-summary-group-title');
+        safeText(gHead, 'span', String(group.tasks.length), 'dida-summary-group-count');
+      }
+      if (!isCollapsed) {
+        const list = groupWrap.createDiv({ cls: 'dida-task-list' });
+        for (const task of group.tasks) {
+          this.renderTaskRow(list, task, {
+            showDate: filter.groupBy !== 'date',
+            showDesc: filter.showDesc,
+            compact: true,
+            onTagClick: tag => this.updateSummaryFilter({ tag, activePresetId: '' }),
+          });
+        }
+      }
+    }
+  }
+
+}
+
+class NotePickerModal extends FuzzySuggestModal {
+  constructor(app, onPick) {
+    super(app);
+    this.onPick = onPick;
+    this.setPlaceholder('输入笔记名或路径进行搜索…');
+  }
+
+  getItems() {
+    return this.app.vault.getMarkdownFiles().sort((a, b) => a.path.localeCompare(b.path));
+  }
+
+  getItemText(file) {
+    return file.path;
+  }
+
+  onChooseItem(file) {
+    if (typeof this.onPick === 'function') this.onPick(file);
+  }
+}
+
+class SaveCustomViewModal extends Modal {
+  constructor(app, plugin, filter, existingPreset = null) {
+    super(app);
+    this.plugin = plugin;
+    this.filter = Object.assign({}, DEFAULT_SUMMARY_FILTER, filter || {});
+    this.existingPreset = existingPreset || null;
+  }
+
+  onOpen() {
+    const { contentEl } = this;
+    contentEl.empty();
+    contentEl.addClass('dida-modal');
+    safeText(contentEl, 'h3', this.existingPreset ? '保存或更新自定义视图' : '保存为自定义视图');
+    safeText(contentEl, 'p', '保存当前的日期范围、清单、标签、状态、优先级与分组方式，后续可一键切换。', 'dida-modal-subtitle');
+
+    let name = this.existingPreset?.name || '';
+    let pinned = this.existingPreset ? Boolean(this.existingPreset.pinned) : true;
+    new Setting(contentEl).setName('视图名称').addText(text => {
+      text.setPlaceholder('例如：工作周报 / 高优待办').setValue(name).onChange(v => { name = v; });
+    });
+    new Setting(contentEl)
+      .setName('固定到顶部视图栏')
+      .setDesc('开启后会直接显示在顶部「日 / 周 / 月 / 摘要」切换栏中。')
+      .addToggle(toggle => toggle.setValue(pinned).onChange(v => { pinned = v; }));
+
+    const buttons = contentEl.createDiv({ cls: 'dida-modal-buttons' });
+    makeButton(buttons, '取消', 'dida-button-muted', () => this.close());
+    if (this.existingPreset) {
+      makeButton(buttons, '另存为新视图', 'dida-button-muted', async () => {
+        const clean = String(name || '').trim();
+        if (!clean) return new Notice('请填写视图名称。');
+        await this.plugin.saveCustomView({ ...this.filter, id: '', name: clean, pinned });
+        this.close();
+        new Notice(`已新建自定义视图：${clean}`);
+      });
+    }
+    makeButton(buttons, this.existingPreset ? '更新视图' : '保存视图', 'dida-button-primary', async () => {
+      const clean = String(name || '').trim();
+      if (!clean) return new Notice('请填写视图名称。');
+      const id = this.existingPreset?.id || '';
+      await this.plugin.saveCustomView({ ...this.filter, id, name: clean, pinned });
+      this.close();
+      new Notice(`已保存自定义视图：${clean}`);
+    });
+  }
+}
+
+class CustomizeViewsModal extends Modal {
+  constructor(app, plugin) {
+    super(app);
+    this.plugin = plugin;
+  }
+
+  describePreset(preset) {
+    const rangeMap = { today: '今天', week: '本周', last7: '近7天', month: '本月', lastMonth: '上月', all: '全部日期', custom: '自定义日期' };
+    const statusMap = { all: '所有状态', open: '未完成', completed: '已完成' };
+    const parts = [rangeMap[preset.rangePreset] || '本周'];
+    if (preset.projectId) {
+      const proj = this.plugin.getTaskProjects().find(p => p.id === preset.projectId);
+      parts.push(proj?.name || '指定清单');
+    }
+    if (preset.tag) parts.push(preset.tag === '__untagged__' ? '无标签' : `#${preset.tag}`);
+    if (preset.status && preset.status !== 'all') parts.push(statusMap[preset.status] || preset.status);
+    return parts.join(' · ');
+  }
+
+  onOpen() {
+    this.renderBody();
+  }
+
+  renderBody() {
+    const { contentEl } = this;
+    contentEl.empty();
+    contentEl.addClass('dida-modal');
+    safeText(contentEl, 'h3', '自定义视图');
+    safeText(contentEl, 'p', '自由选择顶部栏显示的内置视图、调整顺序，或管理已保存的摘要自定义视图。', 'dida-modal-subtitle');
+
+    const visible = this.plugin.getNormalizedVisibleViews();
+    const visibleSet = new Set(visible);
+    const orderedBuiltins = [
+      ...visible.map(id => BUILTIN_VIEWS.find(v => v.id === id)).filter(Boolean),
+      ...BUILTIN_VIEWS.filter(v => !visibleSet.has(v.id)),
+    ];
+
+    safeText(contentEl, 'p', '内置视图', 'dida-modal-label');
+    for (const item of orderedBuiltins) {
+      const enabled = visibleSet.has(item.id);
+      const pos = visible.indexOf(item.id);
+      const setting = new Setting(contentEl).setName(item.fullName);
+      if (enabled && visible.length > 1) {
+        setting.addButton(btn => {
+          btn.setButtonText('↑').setDisabled(pos <= 0).onClick(async () => {
+            if (pos <= 0) return;
+            const next = visible.slice();
+            [next[pos - 1], next[pos]] = [next[pos], next[pos - 1]];
+            await this.plugin.setVisibleViews(next);
+            this.renderBody();
+          });
+        });
+        setting.addButton(btn => {
+          btn.setButtonText('↓').setDisabled(pos >= visible.length - 1).onClick(async () => {
+            if (pos >= visible.length - 1) return;
+            const next = visible.slice();
+            [next[pos], next[pos + 1]] = [next[pos + 1], next[pos]];
+            await this.plugin.setVisibleViews(next);
+            this.renderBody();
+          });
+        });
+      }
+      setting.addToggle(toggle => toggle.setValue(enabled).onChange(async value => {
+        if (!value && visible.length <= 1) {
+          new Notice('至少保留一个视图。');
+          toggle.setValue(true);
+          return;
+        }
+        const next = value ? [...visible, item.id] : visible.filter(id => id !== item.id);
+        await this.plugin.setVisibleViews(next);
+        this.renderBody();
+      }));
+    }
+
+    const customViews = this.plugin.settings.customViews || [];
+    safeText(contentEl, 'p', `已保存的自定义摘要视图（${customViews.length}）`, 'dida-modal-label');
+    if (!customViews.length) {
+      safeText(contentEl, 'p', '暂无自定义视图。切换到「摘要」视图调整筛选条件后，点「保存视图」即可创建。', 'dida-modal-hint');
+    } else {
+      for (const preset of customViews) {
+        const setting = new Setting(contentEl)
+          .setName(preset.name || '未命名视图')
+          .setDesc(this.describePreset(preset));
+        setting.addToggle(toggle => toggle
+          .setTooltip('固定到顶部视图栏')
+          .setValue(Boolean(preset.pinned))
+          .onChange(async value => {
+            await this.plugin.toggleCustomViewPinned(preset.id, value);
+            this.renderBody();
+          }));
+        setting.addButton(btn => btn.setButtonText('删除').onClick(async () => {
+          await this.plugin.deleteCustomView(preset.id);
+          this.renderBody();
+        }));
+      }
+    }
+
+    const buttons = contentEl.createDiv({ cls: 'dida-modal-buttons' });
+    makeButton(buttons, '恢复默认', 'dida-button-muted', async () => {
+      await this.plugin.setVisibleViews(BUILTIN_VIEWS.map(v => v.id));
+      this.renderBody();
+      new Notice('已恢复默认内置视图显示与顺序。');
+    });
+    makeButton(buttons, '完成', 'dida-button-primary', () => this.close());
+  }
 }
 
 class TaskScheduleModal extends Modal {
@@ -1231,6 +2291,7 @@ class TaskScheduleModal extends Modal {
     this.selectedDate = dateOnly(selectedDate || new Date());
     this.task = options.task || null;
     this.range = options.range || null;
+    this.selectedNotePath = this.plugin.settings.taskNoteLinks?.[this.task?.id]?.path || '';
   }
 
   onOpen() {
@@ -1259,10 +2320,15 @@ class TaskScheduleModal extends Modal {
     if (!this.task) {
       new Setting(contentEl).setName('所属清单').addDropdown(dropdown => {
         this.projectInput = dropdown;
-        const projects = (this.plugin.settings.cachedProjects || []).filter(project => String(project.kind || '').toUpperCase() !== 'NOTE' && String(project.viewMode || '').toLowerCase() !== 'note');
+        const projects = this.plugin.getTaskProjects();
         if (!projects.length) dropdown.addOption('', '请先连接并读取任务清单');
         for (const project of projects) dropdown.addOption(project.id, project.name || project.id);
-        if (projects.length) dropdown.setValue(projects[0].id);
+        const activeFilter = this.plugin.getActiveProjectFilterSet();
+        const preferred = activeFilter && activeFilter.size === 1
+          ? projects.find(p => activeFilter.has(p.id))
+          : null;
+        if (preferred) dropdown.setValue(preferred.id);
+        else if (projects.length) dropdown.setValue(projects[0].id);
       });
     }
     new Setting(contentEl).setName('优先级').addDropdown(dropdown => {
@@ -1270,6 +2336,32 @@ class TaskScheduleModal extends Modal {
       dropdown.addOption('0', '普通').addOption('5', '高').addOption('3', '中').addOption('1', '低');
       dropdown.setValue(String(this.task?.priority ?? 0));
     });
+
+    new Setting(contentEl)
+      .setName('标签')
+      .setDesc('多个标签用逗号或空格分隔，例如：工作, 复盘')
+      .addText(text => {
+        this.tagsInput = text;
+        text.setPlaceholder('工作, 重要').setValue(normalizeTaskTags(this.task?.tags).join(', '));
+      });
+    const existingTags = this.plugin.getAllTags();
+    if (existingTags.length) {
+      const tagBar = contentEl.createDiv({ cls: 'dida-tag-suggestions' });
+      const syncTagPills = () => {
+        const currentSet = new Set(normalizeTaskTags(this.tagsInput?.getValue()));
+        tagBar.empty();
+        for (const tag of existingTags.slice(0, 16)) {
+          makeButton(tagBar, `#${tag}`, `dida-filter-pill ${currentSet.has(tag) ? 'is-active' : ''}`, () => {
+            const list = normalizeTaskTags(this.tagsInput?.getValue());
+            const next = list.includes(tag) ? list.filter(t => t !== tag) : [...list, tag];
+            this.tagsInput?.setValue(next.join(', '));
+            syncTagPills();
+          });
+        }
+      };
+      this.tagsInput?.onChange?.(() => syncTagPills());
+      syncTagPills();
+    }
 
     const anchor = this.task ? (parseLocalDate(getTaskCalendarDate(this.task)) || this.selectedDate) : this.selectedDate;
     const startParts = this.task?.startDate ? taskLocalParts(this.task.startDate, this.task.isAllDay) : null;
@@ -1333,24 +2425,42 @@ class TaskScheduleModal extends Modal {
     });
     if (this.task?.repeatFlag) safeText(contentEl, 'p', `当前规则：${formatRepeatRule(this.task.repeatFlag)}`, 'dida-modal-hint');
 
-    new Setting(contentEl).setName('关联笔记（可选）').setDesc('只建立关联，不复制或修改笔记正文。').addDropdown(dropdown => {
-      this.noteInput = dropdown;
-      dropdown.addOption('', '暂不关联');
-      for (const file of this.app.vault.getMarkdownFiles().sort((a, b) => a.path.localeCompare(b.path))) dropdown.addOption(file.path, file.path);
-      const current = this.plugin.settings.taskNoteLinks?.[this.task?.id]?.path || '';
-      dropdown.setValue(current);
+    const noteSetting = new Setting(contentEl)
+      .setName('关联笔记（可选）')
+      .setDesc('只建立关联，不复制或修改笔记正文。');
+    const noteStatus = noteSetting.descEl.createDiv({ cls: 'dida-note-picker-status' });
+    let clearNoteBtn = null;
+    const syncNotePickerUi = () => {
+      noteStatus.setText(this.selectedNotePath ? `当前已关联：${this.selectedNotePath}` : '暂未关联笔记');
+      noteStatus.toggleClass('is-linked', Boolean(this.selectedNotePath));
+      if (clearNoteBtn?.buttonEl) clearNoteBtn.buttonEl.style.display = this.selectedNotePath ? '' : 'none';
+    };
+    noteSetting.addButton(button => {
+      button.setButtonText('选择笔记').onClick(() => {
+        new NotePickerModal(this.app, file => {
+          this.selectedNotePath = file.path;
+          syncNotePickerUi();
+          if (this.task) void this.refreshDescBaseline();
+        }).open();
+      });
     });
+    noteSetting.addButton(button => {
+      clearNoteBtn = button;
+      button.setButtonText('清除').onClick(() => {
+        this.selectedNotePath = '';
+        syncNotePickerUi();
+        if (this.task) this.setDescHint('');
+      });
+    });
+    syncNotePickerUi();
 
     const buttons = contentEl.createDiv({ cls: 'dida-modal-buttons' });
     makeButton(buttons, '取消', 'dida-button-muted', () => this.close());
-    makeButton(buttons, this.task ? '保存时间' : '创建任务', 'dida-button-primary', () => this.submit());
+    makeButton(buttons, this.task ? '保存修改' : '创建任务', 'dida-button-primary', () => this.submit());
   }
 
   resolveLinkedNotePath() {
-    // Prefer the dropdown's current value so a just-chosen link works before saving.
-    const fromDropdown = this.noteInput?.getValue();
-    if (fromDropdown) return fromDropdown;
-    return this.plugin.settings.taskNoteLinks?.[this.task?.id]?.path || '';
+    return this.selectedNotePath || '';
   }
 
   extractDescBlock(content) {
@@ -1376,43 +2486,6 @@ class TaskScheduleModal extends Modal {
       if (a >= 0) return current.slice(0, a) + block + current.slice(b + endMarker.length);
       return `${current.replace(/\s*$/, '')}\n\n${block}\n`;
     });
-  }
-
-  setDescHint(text) {
-    if (this.descHint) this.descHint.setText(text || '');
-  }
-
-  async refreshDescBaseline() {
-    const path = this.resolveLinkedNotePath();
-    if (!path || !this.descInput) return;
-    const file = this.app.vault.getAbstractFileByPath(path);
-    if (!(file instanceof TFile)) {
-      this.setDescHint(`关联笔记不存在：${path}`);
-      return;
-    }
-    const link = this.plugin.settings.taskNoteLinks?.[this.task.id] || {};
-    const baseline = link.descHash || '';
-    let block = null;
-    try {
-      block = this.extractDescBlock(await this.app.vault.read(file));
-    } catch (_) {
-      this.setDescHint('暂时无法读取关联笔记。');
-      return;
-    }
-    if (block === null) {
-      this.setDescHint('笔记中还没有描述区块；保存任务或点「描述 → 笔记」即可创建。');
-      return;
-    }
-    const descNow = this.descInput.getValue();
-    if (baseline && hashText(block) !== baseline && hashText(descNow) === baseline) {
-      // The note block moved ahead while the saved description is unchanged:
-      // show the newest content right away, matching what the note displays.
-      this.descInput.setValue(block);
-      this.setDescHint('已从笔记载入较新的描述；点「保存时间」写回滴答。');
-      return;
-    }
-    if (!baseline) this.setDescHint('尚未建立同步基线：点「⇄ 与笔记同步」自动判断方向。');
-    else this.setDescHint('');
   }
 
   setDescHint(text) {
@@ -1528,15 +2601,17 @@ class TaskScheduleModal extends Modal {
         const title = this.titleInput?.getValue().trim();
         if (!title) return new Notice('请填写任务名称。');
         const desc = this.descInput?.getValue() ?? '';
-        await this.plugin.updateTaskSchedule(this.task, { ...schedule, title, priority: Number(this.priorityInput?.getValue() || 0), desc, content: desc });
+        const tags = normalizeTaskTags(this.tagsInput?.getValue());
+        await this.plugin.updateTaskSchedule(this.task, { ...schedule, title, priority: Number(this.priorityInput?.getValue() || 0), desc, content: desc, tags });
       } else {
         const title = this.titleInput?.getValue().trim();
         const projectId = this.projectInput?.getValue();
         if (!title) return new Notice('请填写任务名称。');
         if (!projectId) return new Notice('请先连接滴答清单并读取清单。');
+        const tags = normalizeTaskTags(this.tagsInput?.getValue());
         const created = await this.plugin.api.createTask({
           title, projectId, ...schedule, priority: Number(this.priorityInput?.getValue() || 0),
-          desc: this.descInput?.getValue() ?? '',
+          desc: this.descInput?.getValue() ?? '', tags,
         });
         let resolved = created && created.id ? created : null;
         if (!resolved) {
@@ -1561,28 +2636,46 @@ class TaskScheduleModal extends Modal {
           throw new Error('接口已接受创建请求，但没有返回任务 ID。插件已刷新清单；请先检查滴答清单，避免重复创建。');
         }
         const project = (this.plugin.settings.cachedProjects || []).find(item => item.id === projectId);
-        const cached = { ...schedule, ...resolved, projectId, projectName: resolved.projectName || project?.name || '', _source: 'dida' };
+        const cached = compactTaskForCache({
+          ...schedule,
+          ...resolved,
+          tags: normalizeTaskTags(resolved.tags?.length ? resolved.tags : tags),
+          projectId,
+          projectName: resolved.projectName || project?.name || '',
+          projectColor: sanitizeProjectColor(resolved.projectColor || project?.color),
+          _source: 'dida',
+        });
+        await this.plugin.ensureCacheLoaded();
         const index = this.plugin.settings.cachedTasks.findIndex(task => task.id === cached.id);
         if (index >= 0) this.plugin.settings.cachedTasks[index] = cached;
         else this.plugin.settings.cachedTasks.push(cached);
-        const notePath = this.noteInput?.getValue();
+        this.plugin.invalidateTaskIndex();
+        const notePath = this.resolveLinkedNotePath();
         const newDesc = this.descInput?.getValue() ?? '';
         if (notePath) {
           const file = this.app.vault.getAbstractFileByPath(notePath);
-          this.plugin.settings.taskNoteLinks[cached.id] = { path: notePath, title: notePath.split('/').pop(), descHash: hashText(newDesc) };
+          this.plugin.settings.taskNoteLinks[cached.id] = { path: notePath, title: file instanceof TFile ? file.basename : notePath.split('/').pop(), descHash: hashText(newDesc) };
           if (newDesc && file instanceof TFile) {
             try { await this.writeDescBlock(file, newDesc); } catch (_) { /* the task itself is saved; mirroring can be retried later */ }
           }
+          await this.plugin.saveSettings();
         }
-        await this.plugin.saveSettings();
+        await this.plugin.saveCache();
         this.plugin.refreshViews();
         new Notice('任务已创建。');
       }
       if (this.task) {
-        const notePath = this.noteInput?.getValue();
+        const notePath = this.resolveLinkedNotePath();
         if (notePath) {
           const file = this.app.vault.getAbstractFileByPath(notePath);
-          this.plugin.settings.taskNoteLinks[this.task.id] = { path: notePath, title: file instanceof TFile ? file.basename : notePath.split('/').pop() };
+          const prevHash = this.plugin.settings.taskNoteLinks[this.task.id]?.path === notePath
+            ? this.plugin.settings.taskNoteLinks[this.task.id]?.descHash
+            : undefined;
+          this.plugin.settings.taskNoteLinks[this.task.id] = {
+            path: notePath,
+            title: file instanceof TFile ? file.basename : notePath.split('/').pop(),
+            ...(prevHash ? { descHash: prevHash } : {}),
+          };
         } else {
           delete this.plugin.settings.taskNoteLinks[this.task.id];
         }
@@ -1592,7 +2685,7 @@ class TaskScheduleModal extends Modal {
       }
       this.close();
     } catch (error) {
-      new Notice(`${this.task ? '修改任务时间' : '创建任务'}失败：${error.message}`);
+      new Notice(`${this.task ? '修改任务' : '创建任务'}失败：${error.message}`);
     }
   }
 }
@@ -1714,6 +2807,7 @@ class WeeklyReportModal extends Modal {
   }
 
   async archiveCompletedTasks() {
+    await this.plugin.ensureCacheLoaded();
     const info = getIsoWeek(this.date);
     const start = startOfIsoWeek(this.date);
     const end = addDays(start, 6);
@@ -1834,7 +2928,7 @@ class DidaSettingTab extends PluginSettingTab {
         .setValue(this.plugin.settings.region)
         .onChange(async value => {
           this.plugin.settings.region = value;
-          await this.plugin.saveData(this.plugin.settings);
+          await this.plugin.saveSettings();
         }));
 
     new Setting(containerEl)
@@ -1845,8 +2939,9 @@ class DidaSettingTab extends PluginSettingTab {
         button.setButtonText('正在连接…');
         try {
           const projects = await this.plugin.api.getProjects();
-          this.plugin.settings.cachedProjects = projects;
-          await this.plugin.saveData(this.plugin.settings);
+          this.plugin.setCachedProjects(projects);
+          await this.plugin.saveCache();
+          this.plugin.refreshViews();
           new Notice(`连接成功，读取到 ${projects.length} 个清单。`);
         } catch (error) {
           new Notice(`连接失败：${error.message}`);
@@ -1856,20 +2951,28 @@ class DidaSettingTab extends PluginSettingTab {
         }
       }));
 
+    containerEl.createEl('h3', { text: '视图' });
+    new Setting(containerEl)
+      .setName('自定义视图')
+      .setDesc('选择顶部显示的内置视图（日 / 周 / 月 / 摘要）、调整顺序或管理自定义摘要视图。')
+      .addButton(button => button.setButtonText('自定义视图').onClick(() => {
+        new CustomizeViewsModal(this.app, this.plugin).open();
+      }));
+
     containerEl.createEl('h3', { text: '周报' });
     new Setting(containerEl)
       .setName('周报保存目录')
       .setDesc('相对于当前 Vault 的路径。')
       .addText(text => text.setPlaceholder('工作管理/周报').setValue(this.plugin.settings.weeklyFolder).onChange(async value => {
         this.plugin.settings.weeklyFolder = value.trim();
-        await this.plugin.saveData(this.plugin.settings);
+        await this.plugin.saveSettings();
       }));
     new Setting(containerEl)
       .setName('命名模板')
       .setDesc('支持 {weekYear}、{weekNo}、{suffix}。例如：{weekYear}W{weekNo}-{suffix}')
       .addText(text => text.setValue(this.plugin.settings.weeklyNameTemplate).onChange(async value => {
         this.plugin.settings.weeklyNameTemplate = value || DEFAULT_SETTINGS.weeklyNameTemplate;
-        await this.plugin.saveData(this.plugin.settings);
+        await this.plugin.saveSettings();
       }));
     new Setting(containerEl)
       .setName('默认周报后缀')
@@ -1928,10 +3031,42 @@ class DidaSettingTab extends PluginSettingTab {
 
 class DidaObsidianPlugin extends Plugin {
   async onload() {
-    this.settings = Object.assign({}, DEFAULT_SETTINGS, await this.loadData());
+    const rawData = await this.loadData();
+    this.settings = Object.assign({}, DEFAULT_SETTINGS, rawData);
+    const hasLegacyCache = (Array.isArray(rawData?.cachedTasks) && rawData.cachedTasks.length > 0)
+      || (Array.isArray(rawData?.cachedProjects) && rawData.cachedProjects.length > 0);
+    if (hasLegacyCache) {
+      this.settings.cachedProjects = (rawData.cachedProjects || []).map(compactProjectForCache).filter(Boolean);
+      this.settings.cachedTasks = (rawData.cachedTasks || []).map(compactTaskForCache).filter(Boolean);
+      this._cacheLoaded = true;
+      this._needsCacheMigration = true;
+    } else {
+      this.settings.cachedProjects = [];
+      this.settings.cachedTasks = [];
+      this._cacheLoaded = false;
+      this._needsCacheMigration = false;
+    }
+    this._cacheDirtyFromSession = false;
+    this._lastCachePayload = '';
+    this._cacheLoadPromise = null;
+    this._unloaded = false;
+    this._taskIndex = null;
+    this._taskIndexDirty = true;
+    this._taskSyncPromise = null;
+    this._noteSyncPromise = null;
+    this._completedRangeCache = new Map();
+    this._completedRangeLoading = new Set();
+    this.isSyncingTasks = false;
+    if (!Array.isArray(this.settings.visibleViews)) this.settings.visibleViews = BUILTIN_VIEWS.map(v => v.id);
+    if (!Array.isArray(this.settings.customViews)) this.settings.customViews = [];
+    this.settings.summaryFilter = Object.assign({}, DEFAULT_SUMMARY_FILTER, this.settings.summaryFilter || {});
+
     this.api = new DidaApiClient(this);
     this.viewRefreshers = new Set();
-    await this.migrateLegacyTokenSecret();
+    this.syncStateListeners = new Set();
+    if (String(this.settings.tokenSecretName || '').trim()) {
+      await this.migrateLegacyTokenSecret();
+    }
 
     this.registerView(VIEW_TYPE, leaf => new DidaCalendarView(leaf, this));
     this.addSettingTab(new DidaSettingTab(this.app, this));
@@ -1943,13 +3078,25 @@ class DidaObsidianPlugin extends Plugin {
     this.addCommand({ id: 'sync-dida-notes', name: '同步滴答 NOTE 与 Obsidian', callback: () => { this.syncNotesNow(true).catch(error => new Notice(`NOTE 同步失败：${error.message}`)); } });
     this.addCommand({ id: 'upload-current-dida-note', name: '上传当前笔记为滴答 NOTE', callback: () => { this.uploadCurrentNoteAsDidaNote().catch(error => new Notice(`上传失败：${error.message}`)); } });
 
-    this.setupNoteSyncAutomation();
-    if (this.api.getToken()) this.refreshFromRemote(false).catch(() => {});
+    if (typeof this.app?.vault?.on === 'function' && typeof this.registerEvent === 'function') {
+      this.registerEvent(this.app.vault.on('rename', (file, oldPath) => {
+        void this.handleVaultRename(file, oldPath);
+      }));
+    }
+
+    this.setupStatusBar();
+    if (!this._cacheLoaded) {
+      this._cacheLoadPromise = this.loadCache();
+    }
+    if (typeof this.app?.workspace?.onLayoutReady === 'function') {
+      this.app.workspace.onLayoutReady(() => this.onWorkspaceReady());
+    } else {
+      this.onWorkspaceReady();
+    }
   }
 
-  setupNoteSyncAutomation() {
-    // Quick paths for NOTE sync: a status-bar click, an optional startup sync
-    // and an optional interval. The command stays available for hotkeys.
+  setupStatusBar() {
+    // Quick path for NOTE sync: a status-bar click. The command stays available for hotkeys.
     this.statusBarItem = this.addStatusBarItem();
     this.statusBarItem.addClass('dida-statusbar');
     this.statusBarItem.setAttribute('aria-label', '点击同步滴答 NOTE');
@@ -1960,6 +3107,19 @@ class DidaObsidianPlugin extends Plugin {
         .finally(() => this.updateStatusBar());
     });
     this.updateStatusBar();
+  }
+
+  onWorkspaceReady() {
+    if (this._unloaded) return;
+    if (this._needsCacheMigration) {
+      this._needsCacheMigration = false;
+      this.saveCache().then(() => this.saveSettings()).catch(() => {});
+    }
+    this.startNoteSyncAutomation();
+    if (this.api.getToken()) this.refreshFromRemote(false).catch(() => {});
+  }
+
+  startNoteSyncAutomation() {
     if (!this.settings.noteSyncProjectId) return;
     if (this.settings.noteAutoSyncOnStartup !== false) {
       this.syncNotesNow(false).catch(error => new Notice(`NOTE 自动同步失败：${error.message}`));
@@ -1982,7 +3142,33 @@ class DidaObsidianPlugin extends Plugin {
   }
 
   onunload() {
+    this._unloaded = true;
     this.viewRefreshers.clear();
+    this.syncStateListeners?.clear();
+  }
+
+  async handleVaultRename(file, oldPath) {
+    if (!(file instanceof TFile) || !oldPath || file.path === oldPath) return;
+    let linksChanged = false;
+    let notesChanged = false;
+    const links = this.settings?.taskNoteLinks || {};
+    for (const link of Object.values(links)) {
+      if (link && link.path === oldPath) {
+        link.path = file.path;
+        link.title = file.basename;
+        linksChanged = true;
+      }
+    }
+    for (const record of this.settings?.noteSyncRecords || []) {
+      if (record && record.path === oldPath) {
+        record.path = file.path;
+        notesChanged = true;
+      }
+    }
+    if (linksChanged || notesChanged) {
+      await this.saveSettings();
+      if (linksChanged) this.refreshViews();
+    }
   }
 
   async migrateLegacyTokenSecret() {
@@ -2001,8 +3187,154 @@ class DidaObsidianPlugin extends Plugin {
     await this.saveSettings();
   }
 
+  cacheFilePath() {
+    return this.manifest?.dir ? normalizePath(`${this.manifest.dir}/cache.json`) : '';
+  }
+
+  serializeCachePayload() {
+    return JSON.stringify({
+      cachedProjects: this.settings.cachedProjects || [],
+      cachedTasks: this.settings.cachedTasks || [],
+    });
+  }
+
+  async ensureCacheLoaded() {
+    if (this._cacheLoadPromise) await this._cacheLoadPromise;
+  }
+
+  async loadCache() {
+    if (this._cacheLoaded) return;
+    const path = this.cacheFilePath();
+    const adapter = this.app?.vault?.adapter;
+    if (!path || !adapter || typeof adapter.exists !== 'function' || typeof adapter.read !== 'function') {
+      this._cacheLoaded = true;
+      return;
+    }
+    try {
+      if (await adapter.exists(path)) {
+        const raw = await adapter.read(path);
+        if (!this._cacheDirtyFromSession && raw) {
+          const parsed = JSON.parse(raw);
+          if (Array.isArray(parsed?.cachedProjects)) {
+            this.settings.cachedProjects = parsed.cachedProjects.map(compactProjectForCache).filter(Boolean);
+          }
+          if (Array.isArray(parsed?.cachedTasks)) {
+            this.settings.cachedTasks = parsed.cachedTasks.map(compactTaskForCache).filter(Boolean);
+          }
+          if (parsed?.lastSuccessfulSync && !this.settings.lastSuccessfulSync) {
+            this.settings.lastSuccessfulSync = parsed.lastSuccessfulSync;
+          }
+          this._lastCachePayload = this.serializeCachePayload();
+          this.invalidateTaskIndex();
+          this.refreshViews();
+        }
+      }
+    } catch (_) {
+      // Unreadable cache is non-fatal; the next remote sync rebuilds it.
+    } finally {
+      this._cacheLoaded = true;
+    }
+  }
+
+  async saveCache() {
+    const payload = this.serializeCachePayload();
+    this._cacheDirtyFromSession = true;
+    this._cacheLoaded = true;
+    if (payload === this._lastCachePayload) return false;
+    const path = this.cacheFilePath();
+    const adapter = this.app?.vault?.adapter;
+    if (!path || !adapter || typeof adapter.write !== 'function') {
+      this._lastCachePayload = payload;
+      return false;
+    }
+    const envelope = JSON.stringify({
+      cachedProjects: this.settings.cachedProjects || [],
+      cachedTasks: this.settings.cachedTasks || [],
+      lastSuccessfulSync: this.settings.lastSuccessfulSync || '',
+    });
+    await adapter.write(path, envelope);
+    this._lastCachePayload = payload;
+    return true;
+  }
+
   async saveSettings() {
-    await this.saveData(this.settings);
+    // Persist settings separately from the volatile task/project cache so data.json
+    // stays tiny (~1 KB) and never blocks startup or causes heavy disk rewrites.
+    const { cachedProjects, cachedTasks, ...persisted } = this.settings;
+    await this.saveData(persisted);
+  }
+
+  setCachedProjects(projects) {
+    this.settings.cachedProjects = (projects || []).map(compactProjectForCache).filter(Boolean);
+    this.invalidateTaskIndex();
+  }
+
+  invalidateTaskIndex() {
+    this._taskIndexDirty = true;
+  }
+
+  getTaskIndex() {
+    const tasks = this.settings.cachedTasks || [];
+    const projects = this.settings.cachedProjects || [];
+    if (
+      this._taskIndex
+      && !this._taskIndexDirty
+      && this._taskIndexTasksRef === tasks
+      && this._taskIndexTasksLen === tasks.length
+      && this._taskIndexProjectsRef === projects
+      && this._taskIndexProjectsLen === projects.length
+    ) {
+      return this._taskIndex;
+    }
+    const projectColorMap = new Map();
+    for (const project of projects) {
+      if (!project || !project.id) continue;
+      const color = sanitizeProjectColor(project.color);
+      if (color) projectColorMap.set(project.id, color);
+    }
+    const byId = new Map();
+    const singleDayByDate = new Map();
+    const multiDay = [];
+    const timedBySlot = new Map();
+    const tagSet = new Set();
+    for (const task of tasks) {
+      if (!task) continue;
+      if (task.id) byId.set(task.id, task);
+      for (const tag of normalizeTaskTags(task.tags)) tagSet.add(tag);
+      const range = taskDateRange(task);
+      if (range) {
+        const [from, to] = range;
+        if (from === to) {
+          let bucket = singleDayByDate.get(from);
+          if (!bucket) { bucket = []; singleDayByDate.set(from, bucket); }
+          bucket.push(task);
+        } else {
+          multiDay.push({ task, from, to });
+        }
+      }
+      if (!task.isAllDay) {
+        const value = task.startDate || task.dueDate;
+        if (value) {
+          const parsed = new Date(value);
+          if (!Number.isNaN(parsed.getTime())) {
+            const timeDateKey = localDateString(parsed);
+            const slotMinute = Math.floor((parsed.getHours() * 60 + parsed.getMinutes()) / 30) * 30;
+            const slotKey = `${timeDateKey}|${slotMinute}`;
+            let bucket = timedBySlot.get(slotKey);
+            if (!bucket) { bucket = []; timedBySlot.set(slotKey, bucket); }
+            bucket.push(task);
+          }
+        }
+      }
+    }
+    const allTags = [...tagSet].sort((a, b) => a.localeCompare(b));
+    this._taskIndex = { projectColorMap, byId, singleDayByDate, multiDay, timedBySlot, allTags };
+    this._taskIndexDirty = false;
+    this._taskIndexTasksRef = tasks;
+    this._taskIndexTasksLen = tasks.length;
+    this._taskIndexProjectsRef = projects;
+    this._taskIndexProjectsLen = projects.length;
+    return this._taskIndex;
   }
 
   async activateCalendarView() {
@@ -2014,6 +3346,12 @@ class DidaObsidianPlugin extends Plugin {
       if (leaf) await leaf.setViewState({ type: VIEW_TYPE, active: true });
     }
     if (leaf) workspace.revealLeaf(leaf);
+  }
+
+  notifySyncState() {
+    for (const listener of this.syncStateListeners || []) {
+      try { listener(); } catch (_) { /* ignore broken view listener */ }
+    }
   }
 
   refreshViews() {
@@ -2029,13 +3367,280 @@ class DidaObsidianPlugin extends Plugin {
     if (typeof setting.openTabById === 'function') setting.openTabById(this.manifest.id);
   }
 
+  getTaskProjects() {
+    return (this.settings.cachedProjects || []).filter(
+      project => project && project.id && !project.closed
+        && String(project.kind || '').toUpperCase() !== 'NOTE'
+        && String(project.viewMode || '').toLowerCase() !== 'note'
+    );
+  }
+
+  getActiveProjectFilterSet() {
+    const selected = Array.isArray(this.settings.selectedProjectIds) ? this.settings.selectedProjectIds : [];
+    if (!selected.length) return null;
+    const validIds = new Set(this.getTaskProjects().map(p => p.id));
+    if (!validIds.size) return null;
+    const active = selected.filter(id => validIds.has(id));
+    if (!active.length || active.length >= validIds.size) return null;
+    return new Set(active);
+  }
+
+  isTaskVisible(task) {
+    if (!task) return false;
+    const filter = this.getActiveProjectFilterSet();
+    return !filter || filter.has(task.projectId);
+  }
+
+  toggleProjectFilter(projectId) {
+    if (!projectId) {
+      this.settings.selectedProjectIds = [];
+    } else {
+      const allIds = this.getTaskProjects().map(p => p.id);
+      const validSet = new Set(allIds);
+      const current = (Array.isArray(this.settings.selectedProjectIds) ? this.settings.selectedProjectIds : [])
+        .filter(id => validSet.has(id));
+      let next;
+      if (!current.length) {
+        next = [projectId];
+      } else if (current.includes(projectId)) {
+        next = current.filter(id => id !== projectId);
+      } else {
+        next = [...current, projectId];
+      }
+      this.settings.selectedProjectIds = next.length >= allIds.length ? [] : next;
+    }
+    void this.saveSettings();
+    this.refreshViews();
+  }
+
+  getTaskById(taskId) {
+    return this.getTaskIndex().byId.get(taskId) || null;
+  }
+
   getTasksForDate(dateKey) {
-    return (this.settings.cachedTasks || []).filter(task => taskIncludesDate(task, dateKey));
+    const index = this.getTaskIndex();
+    const filter = this.getActiveProjectFilterSet();
+    const singles = index.singleDayByDate.get(dateKey);
+    const result = [];
+    if (singles) {
+      for (const task of singles) {
+        if (!filter || filter.has(task.projectId)) result.push(task);
+      }
+    }
+    for (const item of index.multiDay) {
+      if (dateKey >= item.from && dateKey <= item.to && (!filter || filter.has(item.task.projectId))) {
+        result.push(item.task);
+      }
+    }
+    return result;
+  }
+
+  getSingleDayTasksForDate(dateKey) {
+    const singles = this.getTaskIndex().singleDayByDate.get(dateKey);
+    if (!singles || !singles.length) return [];
+    const filter = this.getActiveProjectFilterSet();
+    return filter ? singles.filter(task => filter.has(task.projectId)) : singles;
+  }
+
+  getMultiDaySpansInRange(startKey, endKey) {
+    const filter = this.getActiveProjectFilterSet();
+    const spans = [];
+    for (const item of this.getTaskIndex().multiDay) {
+      if (item.to < startKey || item.from > endKey) continue;
+      if (filter && !filter.has(item.task.projectId)) continue;
+      spans.push(item);
+    }
+    return spans;
+  }
+
+  getTimedTasksForSlot(dateKey, minute) {
+    const tasks = this.getTaskIndex().timedBySlot.get(`${dateKey}|${minute}`);
+    if (!tasks || !tasks.length) return [];
+    const filter = this.getActiveProjectFilterSet();
+    return filter ? tasks.filter(task => filter.has(task.projectId)) : tasks;
+  }
+
+  getAllDayTasksForDate(dateKey) {
+    const tasks = this.getTasksForDate(dateKey);
+    const out = [];
+    for (const task of tasks) {
+      if (task.isAllDay) {
+        out.push(task);
+        continue;
+      }
+      const range = taskDateRange(task);
+      if (range && range[0] !== range[1]) {
+        const anchor = task.startDate || task.dueDate;
+        const parsed = anchor ? new Date(anchor) : null;
+        const timedStartKey = parsed && !Number.isNaN(parsed.getTime()) ? localDateString(parsed) : '';
+        if (timedStartKey !== dateKey) out.push(task);
+      }
+    }
+    return out;
   }
 
   getProjectColor(projectId) {
-    const project = (this.settings.cachedProjects || []).find(item => item && item.id === projectId);
-    return sanitizeProjectColor(project?.color);
+    return this.getTaskIndex().projectColorMap.get(projectId) || '';
+  }
+
+  getAllTags(extraTasks = []) {
+    const set = new Set(this.getTaskIndex().allTags || []);
+    for (const task of extraTasks || []) {
+      for (const tag of normalizeTaskTags(task?.tags)) set.add(tag);
+    }
+    return [...set].sort((a, b) => a.localeCompare(b));
+  }
+
+  getNormalizedVisibleViews() {
+    const validIds = new Set(BUILTIN_VIEWS.map(v => v.id));
+    const raw = Array.isArray(this.settings.visibleViews) ? this.settings.visibleViews : BUILTIN_VIEWS.map(v => v.id);
+    const seen = new Set();
+    const out = [];
+    for (const id of raw) {
+      if (validIds.has(id) && !seen.has(id)) {
+        seen.add(id);
+        out.push(id);
+      }
+    }
+    return out.length ? out : ['month'];
+  }
+
+  getVisibleViewTabs() {
+    const builtins = this.getNormalizedVisibleViews()
+      .map(id => BUILTIN_VIEWS.find(v => v.id === id))
+      .filter(Boolean)
+      .map(v => ({ id: v.id, label: v.label, kind: 'builtin' }));
+    const pinnedCustoms = (this.settings.customViews || [])
+      .filter(v => v && v.id && v.pinned)
+      .map(v => ({ id: `custom:${v.id}`, label: v.name || '自定义', kind: 'custom', preset: v }));
+    return [...builtins, ...pinnedCustoms];
+  }
+
+  async setVisibleViews(ids) {
+    const validIds = new Set(BUILTIN_VIEWS.map(v => v.id));
+    const filtered = (ids || []).filter(id => validIds.has(id));
+    this.settings.visibleViews = filtered.length ? filtered : ['month'];
+    await this.saveSettings();
+    this.refreshViews();
+  }
+
+  applySummaryPreset(preset, save = true) {
+    if (!preset) return;
+    this.settings.summaryFilter = {
+      ...DEFAULT_SUMMARY_FILTER,
+      rangePreset: preset.rangePreset || 'week',
+      customStart: preset.customStart || '',
+      customEnd: preset.customEnd || '',
+      projectId: preset.projectId || '',
+      tag: preset.tag || '',
+      status: preset.status || 'all',
+      priority: preset.priority ?? 'all',
+      groupBy: preset.groupBy || 'project',
+      showDesc: preset.showDesc !== false,
+      activePresetId: preset.id || '',
+    };
+    if (save) void this.saveSettings();
+  }
+
+  async saveCustomView(entry) {
+    if (!Array.isArray(this.settings.customViews)) this.settings.customViews = [];
+    const id = entry.id || `cv-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+    const record = {
+      id,
+      name: String(entry.name || '').trim() || '自定义视图',
+      pinned: Boolean(entry.pinned),
+      rangePreset: entry.rangePreset || 'week',
+      customStart: entry.customStart || '',
+      customEnd: entry.customEnd || '',
+      projectId: entry.projectId || '',
+      tag: entry.tag || '',
+      status: entry.status || 'all',
+      priority: entry.priority ?? 'all',
+      groupBy: entry.groupBy || 'project',
+      showDesc: entry.showDesc !== false,
+    };
+    const idx = this.settings.customViews.findIndex(v => v && v.id === id);
+    if (idx >= 0) this.settings.customViews[idx] = record;
+    else this.settings.customViews.push(record);
+    this.applySummaryPreset(record, false);
+    if (record.pinned) this.settings.selectedView = `custom:${record.id}`;
+    await this.saveSettings();
+    this.refreshViews();
+    return record;
+  }
+
+  async toggleCustomViewPinned(id, pinned) {
+    const preset = (this.settings.customViews || []).find(v => v && v.id === id);
+    if (!preset) return;
+    preset.pinned = Boolean(pinned);
+    await this.saveSettings();
+    this.refreshViews();
+  }
+
+  async deleteCustomView(id) {
+    this.settings.customViews = (this.settings.customViews || []).filter(v => v && v.id !== id);
+    if (this.settings.summaryFilter?.activePresetId === id) {
+      this.settings.summaryFilter.activePresetId = '';
+    }
+    if (this.settings.selectedView === `custom:${id}`) {
+      this.settings.selectedView = 'summary';
+    }
+    await this.saveSettings();
+    this.refreshViews();
+  }
+
+  getCachedCompletedTasksForRange(startKey, endKey) {
+    if (!this._completedRangeCache) this._completedRangeCache = new Map();
+    return this._completedRangeCache.get(`${startKey}|${endKey}`) || [];
+  }
+
+  ensureCompletedTasksForRange(startKey, endKey) {
+    if (!startKey || !endKey) return false;
+    if (!this._completedRangeCache) this._completedRangeCache = new Map();
+    if (!this._completedRangeLoading) this._completedRangeLoading = new Set();
+    const cacheKey = `${startKey}|${endKey}`;
+    if (this._completedRangeCache.has(cacheKey)) return false;
+    if (this._completedRangeLoading.has(cacheKey)) return true;
+    const projects = (this.settings.cachedProjects || []).filter(
+      project => project && project.id
+        && String(project.kind || '').toUpperCase() !== 'NOTE'
+        && String(project.viewMode || '').toLowerCase() !== 'note'
+    );
+    if (!projects.length) return false;
+    this._completedRangeLoading.add(cacheKey);
+    const startIso = toLocalIsoWithOffset(startKey, '00:00');
+    const endIso = toLocalIsoWithOffset(endKey, '23:59').replace(/:00([+-]\d{2}:\d{2})$/, ':59$1');
+    const projectMap = new Map(projects.map(p => [p.id, p]));
+    this.api.getCompletedTasks(projects.map(p => p.id), startIso, endIso)
+      .then(tasks => {
+        const normalized = (tasks || []).filter(t => t && t.id && t.kind !== 'NOTE').map(t => {
+          const proj = projectMap.get(t.projectId);
+          return compactTaskForCache({
+            ...t,
+            status: 2,
+            completed: true,
+            projectName: t.projectName || proj?.name || '',
+            projectColor: sanitizeProjectColor(t.projectColor || proj?.color),
+            _source: 'dida',
+          });
+        }).filter(Boolean);
+        this._completedRangeCache.set(cacheKey, normalized);
+        this.refreshViews();
+      })
+      .catch(() => {
+        // Store empty array on transient error so we don't spin infinitely on re-renders;
+        // manual sync clears the cache so the user can retry anytime.
+        this._completedRangeCache.set(cacheKey, []);
+        this.refreshViews();
+      })
+      .finally(() => {
+        this._completedRangeLoading.delete(cacheKey);
+      });
+    return true;
+  }
+
+  clearCompletedRangeCache() {
+    this._completedRangeCache?.clear();
   }
 
   renderWeeklyFileName(info, suffix) {
@@ -2048,25 +3653,56 @@ class DidaObsidianPlugin extends Plugin {
   }
 
   async refreshFromRemote(showNotice = false) {
-    try {
+    if (this._taskSyncPromise) {
+      try {
+        const result = await this._taskSyncPromise;
+        if (showNotice && result) new Notice(`同步完成：${result.projectCount} 个清单，${result.taskCount} 个任务。`);
+      } catch (error) {
+        if (showNotice) new Notice(`同步失败：${error.message}`);
+        else throw error;
+      }
+      return;
+    }
+    this.isSyncingTasks = true;
+    this.notifySyncState();
+    const run = (async () => {
       const projects = await this.api.getProjects();
       const tasks = await this.api.loadAllTasks(projects);
-      this.settings.cachedProjects = projects;
-      this.settings.cachedTasks = tasks;
+      const compactProjects = projects.map(compactProjectForCache).filter(Boolean);
+      const compactTasks = tasks.map(compactTaskForCache).filter(Boolean);
+      const nextPayload = JSON.stringify({ cachedProjects: compactProjects, cachedTasks: compactTasks });
+      const changed = nextPayload !== this._lastCachePayload;
+      this.settings.cachedProjects = compactProjects;
+      this.settings.cachedTasks = compactTasks;
       this.settings.lastSuccessfulSync = new Date().toISOString();
-      await this.saveSettings();
-      this.refreshViews();
-      if (showNotice) new Notice(`同步完成：${projects.length} 个清单，${tasks.length} 个任务。`);
+      this._cacheDirtyFromSession = true;
+      this._cacheLoaded = true;
+      this.clearCompletedRangeCache();
+      if (changed) {
+        this.invalidateTaskIndex();
+        await this.saveCache();
+        this.refreshViews();
+      }
+      return { projectCount: projects.length, taskCount: tasks.length };
+    })();
+    this._taskSyncPromise = run;
+    try {
+      const result = await run;
+      if (showNotice) new Notice(`同步完成：${result.projectCount} 个清单，${result.taskCount} 个任务。`);
     } catch (error) {
       // loadAllTasks only returns after every visible project succeeded, so the
       // previous cache stays untouched on partial failures.
-      this.refreshViews();
       if (showNotice) new Notice(`同步失败：${error.message}`);
       else throw error;
+    } finally {
+      this._taskSyncPromise = null;
+      this.isSyncingTasks = false;
+      this.notifySyncState();
     }
   }
 
   async updateTaskSchedule(task, changes) {
+    await this.ensureCacheLoaded();
     const payload = { ...changes };
     if (payload.isAllDay === false && !payload.timeZone) {
       payload.timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
@@ -2078,10 +3714,12 @@ class DidaObsidianPlugin extends Plugin {
         if (value !== undefined && value !== null) merged[key] = value;
       }
     }
+    const compacted = compactTaskForCache(merged) || merged;
     const index = this.settings.cachedTasks.findIndex(item => item.id === task.id);
-    if (index >= 0) this.settings.cachedTasks[index] = merged;
-    else this.settings.cachedTasks.push(merged);
-    await this.saveSettings();
+    if (index >= 0) this.settings.cachedTasks[index] = compacted;
+    else this.settings.cachedTasks.push(compacted);
+    this.invalidateTaskIndex();
+    await this.saveCache();
     this.refreshViews();
     new Notice('任务已更新。');
   }
@@ -2185,6 +3823,24 @@ class DidaObsidianPlugin extends Plugin {
   }
 
   async syncNotesNow(showNotice = false) {
+    if (this._noteSyncPromise) {
+      const result = await this._noteSyncPromise;
+      if (showNotice && result) {
+        const summary = `NOTE 同步完成：新建 ${result.created}，远端更新 ${result.updated}，本地上传 ${result.pushed}，冲突 ${result.conflicts}，远端缺失 ${result.missing}。`;
+        new Notice(result.messages.length ? `${summary}\n${result.messages.slice(0, 6).join('\n')}` : summary);
+      }
+      return result;
+    }
+    const run = this._runSyncNotes(showNotice);
+    this._noteSyncPromise = run;
+    try {
+      return await run;
+    } finally {
+      this._noteSyncPromise = null;
+    }
+  }
+
+  async _runSyncNotes(showNotice = false) {
     const projectId = this.settings.noteSyncProjectId;
     if (!projectId) throw new Error('请先在设置中选择一个滴答笔记（NOTE）清单。');
     const folder = this.noteSyncFolder();
@@ -2339,7 +3995,6 @@ class DidaObsidianPlugin extends Plugin {
 
     this.settings.lastNoteSyncAt = new Date().toISOString();
     await this.saveSettings();
-    this.refreshViews();
     this.updateStatusBar();
     const summary = `NOTE 同步完成：新建 ${created}，远端更新 ${updated}，本地上传 ${pushed}，冲突 ${conflicts}，远端缺失 ${missing}。`;
     if (showNotice) new Notice(messages.length ? `${summary}\n${messages.slice(0, 6).join('\n')}` : summary);
@@ -2397,7 +4052,13 @@ DidaObsidianPlugin.__test = {
   hashText,
   hasUnsupportedNoteMarkdown,
   sanitizeProjectColor,
+  normalizeTaskTags,
+  resolveSummaryDateRange,
+  taskMatchesSummaryRange,
+  compactProjectForCache,
+  compactTaskForCache,
   DidaApiClient,
+  DidaCalendarView,
 };
 
 module.exports = DidaObsidianPlugin;

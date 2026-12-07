@@ -15,6 +15,7 @@ Module._load = function (request, parent, isMain) {
       PluginSettingTab: StubBase,
       Setting: StubBase,
       Modal: StubBase,
+      FuzzySuggestModal: StubBase,
       Notice: StubBase,
       TFile: StubBase,
       normalizePath: value => String(value).replace(/\\/g, '/').replace(/\/+/g, '/'),
@@ -37,11 +38,21 @@ const {
   toLocalIsoWithOffset,
   shiftIsoDateTime,
   taskIncludesDate,
+  solarToLunar,
+  solarTermDay,
+  solarTermName,
+  lunarDayLabel,
   formatRepeatRule,
   hashText,
   hasUnsupportedNoteMarkdown,
   sanitizeProjectColor,
+  normalizeTaskTags,
+  resolveSummaryDateRange,
+  taskMatchesSummaryRange,
+  compactProjectForCache,
+  compactTaskForCache,
   DidaApiClient,
+  DidaCalendarView,
 } = Plugin.__test;
 
 assert.equal(getIsoWeek(new Date(2026, 2, 30)).key, '2026-W14');
@@ -52,6 +63,26 @@ assert.match(toLocalIsoWithOffset('2026-12-03', '14:30'), /^2026-12-03T14:30:00[
 assert.equal(localDateString(parseLocalDate(shiftIsoDateTime('2026-12-03T14:30:00-08:00', 2))), '2026-12-05');
 assert.equal(taskIncludesDate({ startDate: '2026-12-03T09:00:00+08:00', dueDate: '2026-12-05T17:00:00+08:00' }, '2026-12-04'), true);
 assert.equal(taskIncludesDate({ startDate: '2026-12-03T09:00:00+08:00', dueDate: '2026-12-05T17:00:00+08:00' }, '2026-12-06'), false);
+// 农历 / 节气 / 节日：以 2026 年 12 月滴答日历月视图截图为基准。
+assert.equal(lunarDayLabel(new Date(2026, 11, 4)).text, '廿六');
+assert.equal(lunarDayLabel(new Date(2026, 11, 6)).text, '廿八');
+assert.equal(lunarDayLabel(new Date(2026, 11, 7)).text, '大雪');
+assert.equal(lunarDayLabel(new Date(2026, 11, 7)).type, 'term');
+assert.equal(lunarDayLabel(new Date(2026, 11, 8)).text, '三十');
+assert.equal(lunarDayLabel(new Date(2026, 11, 9)).text, '冬月');
+assert.equal(lunarDayLabel(new Date(2026, 11, 9)).type, 'month');
+assert.equal(lunarDayLabel(new Date(2026, 11, 22)).text, '冬至');
+assert.equal(lunarDayLabel(new Date(2026, 11, 24)).text, '平安夜');
+assert.equal(lunarDayLabel(new Date(2026, 11, 25)).text, '圣诞节');
+assert.equal(lunarDayLabel(new Date(2027, 0, 1)).text, '元旦');
+assert.equal(lunarDayLabel(new Date(2026, 1, 17)).text, '春节');
+assert.equal(lunarDayLabel(new Date(2026, 8, 25)).text, '中秋节');
+assert.equal(lunarDayLabel(new Date(2025, 0, 29)).text, '春节');
+assert.equal(solarTermDay(2026, 23), 7);
+assert.equal(solarTermDay(2026, 24), 22);
+assert.equal(solarTermName(new Date(2026, 3, 5)), '清明');
+assert.deepEqual(solarToLunar(new Date(2025, 6, 25)), { year: 2025, month: 6, day: 1, isLeap: true });
+assert.deepEqual(solarToLunar(new Date(2026, 11, 9)), { year: 2026, month: 11, day: 1, isLeap: false });
 assert.equal(formatRepeatRule('RRULE:FREQ=DAILY;INTERVAL=1'), '每天');
 assert.equal(formatRepeatRule('RRULE:FREQ=WEEKLY;BYDAY=MO,WE,FR'), '每周（周一、三、五）');
 assert.equal(formatRepeatRule('RRULE:FREQ=MONTHLY;BYMONTHDAY=15'), '每月（每月15日）');
@@ -59,12 +90,21 @@ assert.equal(formatRepeatRule('RRULE:FREQ=FORTNIGHTLY'), 'RRULE:FREQ=FORTNIGHTLY
 assert.equal(hashText('a\r\nb'), hashText('a\nb'));
 assert.deepEqual(hasUnsupportedNoteMarkdown('普通段落\n- 列表'), []);
 assert.deepEqual(hasUnsupportedNoteMarkdown('[[双链]]'), ['Obsidian 双链']);
-assert.ok(hasUnsupportedNoteMarkdown('![[图片.png]]').length > 0);
+assert.deepEqual(hasUnsupportedNoteMarkdown('![[图片.png]]'), ['Obsidian 嵌入']);
+assert.deepEqual(hasUnsupportedNoteMarkdown('[[双链]] 和 ![[图片.png]]'), ['Obsidian 嵌入', 'Obsidian 双链']);
 assert.deepEqual(hasUnsupportedNoteMarkdown('![截图](https://img.example.com/a.png)'), []);
 assert.ok(hasUnsupportedNoteMarkdown('![截图](attachments/a.png)').length > 0);
 assert.ok(hasUnsupportedNoteMarkdown('---\ntitle: hi\n---\n正文').includes('YAML 属性区'));
 assert.equal(sanitizeProjectColor('#F18181'), '#F18181');
 assert.equal(sanitizeProjectColor('red; background:url(x)'), '');
+assert.deepEqual(normalizeTaskTags('#工作, 复盘，重要 工作'), ['工作', '复盘', '重要']);
+assert.deepEqual(normalizeTaskTags([' #A ', 'B', 'A', '']), ['A', 'B']);
+const weekRange = resolveSummaryDateRange({ rangePreset: 'week' }, new Date(2026, 11, 7));
+assert.equal(weekRange.startKey, '2026-12-07');
+assert.equal(weekRange.endKey, '2026-12-13');
+assert.equal(taskMatchesSummaryRange({ startDate: '2026-12-08', dueDate: '2026-12-08' }, '2026-12-07', '2026-12-13'), true);
+assert.equal(taskMatchesSummaryRange({ completedTime: '2026-12-09T04:00:00.000+0000' }, '2026-12-07', '2026-12-13'), true);
+assert.equal(taskMatchesSummaryRange({ startDate: '2026-12-20', dueDate: '2026-12-20' }, '2026-12-07', '2026-12-13'), false);
 
 (async () => {
   const api = new DidaApiClient({
@@ -141,13 +181,271 @@ assert.equal(sanitizeProjectColor('red; background:url(x)'), '');
   assert.match(source, /byProject/, 'weekly completed tasks are grouped by TickTick list');
   assert.match(source, /projectColor/, 'task display uses project-list color');
   assert.doesNotMatch(source, /renderSafetyFooter/, 'safety explanation footer is not rendered');
+  assert.doesNotMatch(source, /renderMiniMonth/, 'mini calendar view has been removed');
   assert.match(source, /formatRepeatRule/, 'repeat rule is displayed');
   assert.match(source, /setSecret\(SECRET_KEY, token\)/, 'API token is stored under a fixed internal key');
   assert.match(source, /TOKEN_SETTINGS_URL/, 'token binding page link is present');
   assert.match(source, /attachTimeRangeCreation/, 'day/week drag-to-create interaction is wired');
   assert.match(source, /attachTaskDropTarget/, 'calendar date drop targets are wired');
+  assert.match(source, /onLayoutReady/, 'startup background sync is deferred until workspace layout is ready');
+  assert.match(source, /handleVaultRename/, 'vault rename updates taskNoteLinks and noteSyncRecords');
+  assert.equal((source.match(/async refreshDescBaseline\s*\(/g) || []).length, 1, 'no duplicate refreshDescBaseline definition');
+  assert.match(source, /class NotePickerModal extends FuzzySuggestModal/, 'linked note picker uses searchable FuzzySuggestModal');
 
-  console.log('Smoke tests passed: ISO week boundaries, timezone-safe task movement, empty-body responses, completed-task grouping, NOTE read/create/update/verification, title/path mapping, recurrence formatting, unsupported Markdown protection and weekly archive isolation.');
+  // CSS binds week/day time events to --dida-project-color and styles completed events, all-day bar, now-line and filter pills.
+  const stylesSource = fs.readFileSync(path.join(__dirname, '..', 'styles.css'), 'utf8');
+  assert.match(stylesSource, /\.dida-time-event\s*\{[^}]*var\(--dida-project-color/, 'time events use project list color');
+  assert.match(stylesSource, /\.dida-time-event\.is-complete\s*\{/, 'completed time events have muted styling');
+  assert.match(stylesSource, /\.dida-allday-chip\s*\{[^}]*var\(--dida-project-color/, 'all-day chips use project list color');
+  assert.match(stylesSource, /\.dida-now-line\s*\{/, 'current-time indicator line is styled');
+  assert.match(stylesSource, /\.dida-filter-pill/, 'project filter pills are styled');
+  assert.match(stylesSource, /\.dida-sync-button\.is-syncing/, 'sync button loading animation is styled');
+
+  // Cache compaction strips unused raw API metadata while preserving all rendered fields.
+  const compactedProject = compactProjectForCache({ id: 'p1', name: '工作', color: '#34BAC5', kind: 'TASK', viewMode: 'list', groupId: 'g1', sortOrder: 123 });
+  assert.deepEqual(compactedProject, { id: 'p1', name: '工作', color: '#34BAC5', kind: 'TASK', viewMode: 'list' });
+  const compactedTask = compactTaskForCache({
+    id: 't1', projectId: 'p1', title: '评审', desc: '', content: '正文',
+    startDate: '2026-12-07T02:30:00.000+0000', dueDate: '2026-12-07T03:00:00.000+0000',
+    isAllDay: false, priority: 3, tags: ['#工作', '复盘', '工作'],
+    projectName: '工作', projectColor: '#34BAC5', _source: 'dida',
+    etag: 'abc', etimestamp: 999, columnId: 'col1', focusSummaries: [1, 2], modifiedTime: '2026-12-07',
+  });
+  assert.equal(compactedTask.etag, undefined);
+  assert.equal(compactedTask.focusSummaries, undefined);
+  assert.equal(compactedTask.desc, undefined);
+  assert.equal(compactedTask.content, '正文');
+  assert.equal(compactedTask.projectColor, '#34BAC5');
+  assert.deepEqual(compactedTask.tags, ['工作', '复盘']);
+
+  // Helper mock DOM node to verify week/day view rendering applies list colors and multi-task slots.
+  function createMockEl(tag = 'div', opts = {}) {
+    const props = new Map();
+    const classes = new Set(String(opts.cls || '').split(/\s+/).filter(Boolean));
+    const el = {
+      tagName: tag.toUpperCase(),
+      textContent: opts.text ?? '',
+      children: [],
+      dataset: {},
+      style: {
+        setProperty: (k, v) => props.set(k, v),
+        getPropertyValue: k => props.get(k) || '',
+      },
+      classList: { contains: c => classes.has(c) },
+      get className() { return [...classes].join(' '); },
+      set className(v) { classes.clear(); String(v || '').split(/\s+/).filter(Boolean).forEach(c => classes.add(c)); },
+      addClass(c) { String(c || '').split(/\s+/).filter(Boolean).forEach(x => classes.add(x)); },
+      removeClass(c) { classes.delete(c); },
+      toggleClass(c, force) { force ? classes.add(c) : classes.delete(c); },
+      setAttribute() {},
+      setText(t) { this.textContent = String(t ?? ''); },
+      addEventListener() {},
+      empty() { this.children = []; },
+      contains(target) { return target === this || this.children.some(child => child.contains(target)); },
+      createEl(childTag, childOpts = {}) { const c = createMockEl(childTag, childOpts); this.children.push(c); return c; },
+      createDiv(childOpts = {}) { return this.createEl('div', childOpts); },
+      createSpan(childOpts = {}) { return this.createEl('span', childOpts); },
+    };
+    return el;
+  }
+  function findAllByClass(root, cls) {
+    const out = [];
+    const walk = node => {
+      if (node.classList.contains(cls)) out.push(node);
+      for (const child of node.children) walk(child);
+    };
+    walk(root);
+    return out;
+  }
+
+  // Test plugin indexing, week/day project colors, and non-blocking startup deferral.
+  let savedDataPayload = null;
+  const mockFiles = new Map();
+  let layoutReadyCb = null;
+  let requestCount = 0;
+  const prevRequestUrl = Plugin.__test.DidaApiClient.prototype.request;
+  Plugin.__test.DidaApiClient.prototype.request = async function () {
+    requestCount++;
+    return [];
+  };
+  try {
+    const plugin = new Plugin();
+    plugin.manifest = { id: 'dida-calendar', dir: '.obsidian/plugins/dida-calendar' };
+    plugin.app = {
+      secretStorage: { getSecret: () => 'dp_test-token' },
+      workspace: { onLayoutReady: cb => { layoutReadyCb = cb; } },
+      vault: {
+        adapter: {
+          exists: async p => mockFiles.has(p),
+          read: async p => mockFiles.get(p),
+          write: async (p, content) => { mockFiles.set(p, content); },
+        },
+      },
+    };
+    plugin.loadData = async () => ({
+      selectedView: 'week',
+      noteSyncProjectId: 'note-p',
+      noteAutoSyncOnStartup: true,
+      cachedProjects: [
+        { id: 'p-teal', name: '工作', color: '#34BAC5', kind: 'TASK' },
+        { id: 'p-red', name: '紧急', color: '#EF2D24', kind: 'TASK' },
+      ],
+      cachedTasks: [
+        {
+          id: 'task-a', projectId: 'p-teal', title: '任务A',
+          startDate: toLocalIsoWithOffset('2026-12-07', '10:30'),
+          dueDate: toLocalIsoWithOffset('2026-12-07', '11:00'),
+          isAllDay: false, status: 0, projectColor: '#000000',
+        },
+        {
+          id: 'task-b', projectId: 'p-red', title: '任务B',
+          startDate: toLocalIsoWithOffset('2026-12-07', '10:45'),
+          dueDate: toLocalIsoWithOffset('2026-12-07', '11:15'),
+          isAllDay: false, status: 0, projectColor: '#EF2D24',
+        },
+        {
+          id: 'task-done', projectId: 'p-teal', title: '已完成任务',
+          startDate: toLocalIsoWithOffset('2026-12-07', '15:00'),
+          dueDate: toLocalIsoWithOffset('2026-12-07', '15:30'),
+          isAllDay: false, status: 2, completed: true, projectColor: '#34BAC5',
+        },
+        {
+          id: 'task-allday', projectId: 'p-red', title: '全天任务',
+          startDate: '2026-12-07', dueDate: '2026-12-07',
+          isAllDay: true, status: 0, priority: 5, tags: ['重要', '复盘'], projectColor: '#EF2D24',
+        },
+      ],
+      taskNoteLinks: { 'task-a': { path: 'old/note.md', title: 'note' } },
+      noteSyncRecords: [{ noteId: 'n1', projectId: 'note-p', path: 'old/note.md', lastSyncedHash: '1', lastSyncedTitle: 'note' }],
+    });
+    plugin.saveData = async data => { savedDataPayload = data; };
+    plugin.registerView = () => {};
+    plugin.registerEvent = () => {};
+    plugin.addSettingTab = () => {};
+    plugin.addRibbonIcon = () => {};
+    plugin.addCommand = () => {};
+    plugin.addStatusBarItem = () => createMockEl('div');
+    plugin.registerInterval = () => {};
+
+    await plugin.onload();
+    // onload must NOT launch remote sync before workspace.onLayoutReady fires.
+    assert.equal(requestCount, 0, 'onload must defer remote sync until onLayoutReady');
+    assert.equal(typeof layoutReadyCb, 'function');
+
+    // Legacy 'mini' saved view safely falls back to 'month'.
+    plugin.settings.selectedView = 'mini';
+    const fallbackView = new DidaCalendarView({}, plugin);
+    assert.equal(fallbackView.mode, 'month', 'legacy mini view falls back to month');
+    plugin.settings.selectedView = 'week';
+
+    // Week view renders BOTH tasks in 10:30 slot with live project colors, mutes completed tasks, and renders all-day strip.
+    const view = new DidaCalendarView({}, plugin);
+    view.app = plugin.app;
+    view.selectedDate = parseLocalDate('2026-12-07');
+    view.displayDate = parseLocalDate('2026-12-07');
+
+    const weekHost = createMockEl('div');
+    view.renderWeek(weekHost);
+    const weekEvents = findAllByClass(weekHost, 'dida-time-event');
+    assert.equal(weekEvents.length, 3, 'week view renders all timed tasks including same-slot tasks');
+    const weekA = weekEvents.find(el => el.textContent === '任务A');
+    const weekB = weekEvents.find(el => el.textContent === '任务B');
+    const weekDone = weekEvents.find(el => el.textContent === '已完成任务');
+    assert.equal(weekA.style.getPropertyValue('--dida-project-color'), '#34BAC5', 'week view prefers latest project color');
+    assert.equal(weekB.style.getPropertyValue('--dida-project-color'), '#EF2D24', 'week view applies second project color');
+    assert.equal(weekDone.classList.contains('is-complete'), true, 'week view marks completed tasks');
+    assert.equal(weekDone.style.getPropertyValue('--dida-project-color'), '', 'completed tasks do not keep active project color');
+    const weekAllDay = findAllByClass(weekHost, 'dida-allday-chip');
+    assert.equal(weekAllDay.length, 1, 'week view renders all-day task strip');
+    assert.equal(weekAllDay[0].style.getPropertyValue('--dida-project-color'), '#EF2D24');
+
+    // Day view applies identical list colors, time prefix, all-day strip, and completed styling.
+    const dayHost = createMockEl('div');
+    view.renderDayTimeline(dayHost);
+    const dayEvents = findAllByClass(dayHost, 'dida-time-event');
+    assert.equal(dayEvents.length, 3);
+    const dayEventTitle = el => findAllByClass(el, 'dida-time-event-title')[0]?.textContent;
+    assert.equal(dayEvents.find(el => dayEventTitle(el) === '任务A').style.getPropertyValue('--dida-project-color'), '#34BAC5');
+    assert.equal(dayEvents.find(el => dayEventTitle(el) === '任务B').style.getPropertyValue('--dida-project-color'), '#EF2D24');
+    assert.equal(dayEvents.find(el => dayEventTitle(el) === '已完成任务').classList.contains('is-complete'), true);
+    assert.equal(findAllByClass(dayHost, 'dida-time-event-time').length, 3, 'day view events show time range');
+    assert.equal(findAllByClass(dayHost, 'dida-allday-chip').length, 1, 'day view renders all-day task strip');
+
+    // Selected task list sorts incomplete before completed (all-day first), renders tags and marks high priority.
+    const listHost = createMockEl('div');
+    view.renderSelectedTasks(listHost);
+    const rowTitles = findAllByClass(listHost, 'dida-task-title').map(el => el.textContent);
+    assert.equal(rowTitles[0], '全天任务', 'all-day incomplete task sorts first');
+    assert.equal(rowTitles[rowTitles.length - 1], '已完成任务', 'completed task sinks to bottom');
+    assert.equal(findAllByClass(listHost, 'is-priority-high').length, 1, 'high-priority checkbox ring is applied');
+    assert.deepEqual(findAllByClass(listHost, 'dida-task-tag').map(el => el.textContent), ['#重要', '#复盘'], 'task tags render as pills');
+
+    // Collapsible project filter defaults to collapsed and expands cleanly on toggle.
+    const filterHostCollapsed = createMockEl('div');
+    view.renderProjectFilter(filterHostCollapsed);
+    assert.equal(findAllByClass(filterHostCollapsed, 'dida-project-filter').length, 0, 'list filter starts collapsed');
+    plugin.settings.projectFilterCollapsed = false;
+    const filterHostExpanded = createMockEl('div');
+    view.renderProjectFilter(filterHostExpanded);
+    assert.equal(findAllByClass(filterHostExpanded, 'dida-filter-pill').length, 3, 'expanded list filter shows All + 2 lists');
+    plugin.settings.projectFilterCollapsed = true;
+
+    // Summary view renders filter bar, filters by tag/project/status, groups tasks and exports Markdown.
+    plugin.settings.summaryFilter = { ...plugin.settings.summaryFilter, rangePreset: 'all', tag: '重要', status: 'all', groupBy: 'project' };
+    const summaryHost = createMockEl('div');
+    view.renderSummary(summaryHost);
+    assert.equal(findAllByClass(summaryHost, 'dida-summary-select').length, 4, 'summary renders 4 filter dropdown pills');
+    assert.equal(findAllByClass(summaryHost, 'dida-task-row').length, 1, 'summary tag filter matches tagged task');
+    const summaryGroups = view.groupSummaryTasks(plugin.settings.cachedTasks, 'tag');
+    assert.equal(summaryGroups.some(g => g.title === '#重要'), true, 'summary groups tasks by tag');
+    const summaryMd = view.buildSummaryMarkdown('工作摘要', { label: '全部日期' }, plugin.settings.summaryFilter, summaryGroups, 4, 1);
+    assert.match(summaryMd, /## 工作摘要（全部日期）/, 'markdown summary includes title and range');
+    assert.match(summaryMd, /#重要/, 'markdown summary preserves task tags');
+
+    // Custom views & built-in view customization work end-to-end.
+    const savedCustom = await plugin.saveCustomView({ name: '重要待办', pinned: true, rangePreset: 'week', tag: '重要', status: 'open', groupBy: 'project' });
+    await plugin.setVisibleViews(['month', 'summary']);
+    const customTabs = plugin.getVisibleViewTabs();
+    assert.deepEqual(customTabs.map(t => t.id), ['month', 'summary', `custom:${savedCustom.id}`], 'visible tabs include customized builtins + pinned custom view');
+    await plugin.deleteCustomView(savedCustom.id);
+    assert.deepEqual(plugin.getVisibleViewTabs().map(t => t.id), ['month', 'summary'], 'deleting custom view removes its pinned tab');
+    await plugin.setVisibleViews(['day', 'week', 'month', 'summary']);
+
+    // Project list filter isolates tasks and resets cleanly.
+    plugin.toggleProjectFilter('p-teal');
+    assert.equal(plugin.getTasksForDate('2026-12-07').every(t => t.projectId === 'p-teal'), true, 'filter shows only selected list');
+    assert.equal(plugin.getAllDayTasksForDate('2026-12-07').length, 0, 'all-day task from hidden list is filtered out');
+    plugin.toggleProjectFilter('');
+    assert.equal(plugin.getTasksForDate('2026-12-07').length, 4, 'clearing filter restores all tasks');
+
+    // Vault rename updates both taskNoteLinks and noteSyncRecords.
+    const fakeTFile = Object.assign(new StubBase(), { path: 'new/renamed.md', basename: 'renamed' });
+    await plugin.handleVaultRename(fakeTFile, 'old/note.md');
+    assert.equal(plugin.settings.taskNoteLinks['task-a'].path, 'new/renamed.md');
+    assert.equal(plugin.settings.taskNoteLinks['task-a'].title, 'renamed');
+    assert.equal(plugin.settings.noteSyncRecords[0].path, 'new/renamed.md');
+
+    // saveSettings excludes cachedTasks & cachedProjects so data.json stays tiny.
+    await plugin.saveSettings();
+    assert.equal('cachedTasks' in savedDataPayload, false, 'data.json must not store cachedTasks');
+    assert.equal('cachedProjects' in savedDataPayload, false, 'data.json must not store cachedProjects');
+
+    // saveCache writes compact JSON to cache.json and skips identical rewrites.
+    const wroteFirst = await plugin.saveCache();
+    assert.equal(wroteFirst, true);
+    assert.equal(mockFiles.has('.obsidian/plugins/dida-calendar/cache.json'), true);
+    const wroteSecond = await plugin.saveCache();
+    assert.equal(wroteSecond, false, 'identical cache payload skips redundant disk write');
+
+    // Concurrent refreshFromRemote calls share one in-flight request.
+    const beforeSyncReq = requestCount;
+    await Promise.all([plugin.refreshFromRemote(false), plugin.refreshFromRemote(false)]);
+    assert.equal(requestCount - beforeSyncReq, 1, 'concurrent syncs coalesce into a single remote fetch');
+  } finally {
+    Plugin.__test.DidaApiClient.prototype.request = prevRequestUrl;
+  }
+
+  console.log('Smoke tests passed: ISO week boundaries, timezone-safe task movement, empty-body responses, completed-task grouping, NOTE read/create/update/verification, title/path mapping, recurrence formatting, unsupported Markdown protection, weekly archive isolation, week/day project colors, cache separation and deferred startup sync.');
 })().catch(error => {
   console.error(error);
   process.exitCode = 1;

@@ -1,7 +1,7 @@
 {
   "id": "dida-calendar",
   "name": "Dida Calendar",
-  "version": "0.2.6",
+  "version": "0.2.7",
   "minAppVersion": "1.11.4",
   "description": "Sync Dida365 / TickTick tasks into a native calendar with weekly reports and two-way note sync.",
   "author": "ajiangstudy",
