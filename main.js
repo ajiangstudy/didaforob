@@ -116,6 +116,205 @@ function formatDateLabel(date) {
   return `${date.getMonth() + 1}月${date.getDate()}日 · 星期${weekdays[date.getDay()]}`;
 }
 
+// ---- 农历 / 节气 / 节日（月视图日期格标签） ----
+// 数据表与 solarlunar / calendar.js 同源（公有领域惯例数据），覆盖 1900-2100。
+const LUNAR_INFO = [
+  0x04bd8 ,0x04ae0 ,0x0a570 ,0x054d5 ,0x0d260 ,0x0d950 ,0x16554 ,0x056a0 ,0x09ad0 ,0x055d2 ,//1900-1909
+  0x04ae0 ,0x0a5b6 ,0x0a4d0 ,0x0d250 ,0x1d255 ,0x0b540 ,0x0d6a0 ,0x0ada2 ,0x095b0 ,0x14977 ,//1910-1919
+  0x04970 ,0x0a4b0 ,0x0b4b5 ,0x06a50 ,0x06d40 ,0x1ab54 ,0x02b60 ,0x09570 ,0x052f2 ,0x04970 ,//1920-1929
+  0x06566 ,0x0d4a0 ,0x0ea50 ,0x06e95 ,0x05ad0 ,0x02b60 ,0x186e3 ,0x092e0 ,0x1c8d7 ,0x0c950 ,//1930-1939
+  0x0d4a0 ,0x1d8a6 ,0x0b550 ,0x056a0 ,0x1a5b4 ,0x025d0 ,0x092d0 ,0x0d2b2 ,0x0a950 ,0x0b557 ,//1940-1949
+  0x06ca0 ,0x0b550 ,0x15355 ,0x04da0 ,0x0a5b0 ,0x14573 ,0x052b0 ,0x0a9a8 ,0x0e950 ,0x06aa0 ,//1950-1959
+  0x0aea6 ,0x0ab50 ,0x04b60 ,0x0aae4 ,0x0a570 ,0x05260 ,0x0f263 ,0x0d950 ,0x05b57 ,0x056a0 ,//1960-1969
+  0x096d0 ,0x04dd5 ,0x04ad0 ,0x0a4d0 ,0x0d4d4 ,0x0d250 ,0x0d558 ,0x0b540 ,0x0b6a0 ,0x195a6 ,//1970-1979
+  0x095b0 ,0x049b0 ,0x0a974 ,0x0a4b0 ,0x0b27a ,0x06a50 ,0x06d40 ,0x0af46 ,0x0ab60 ,0x09570 ,//1980-1989
+  0x04af5 ,0x04970 ,0x064b0 ,0x074a3 ,0x0ea50 ,0x06b58 ,0x05ac0 ,0x0ab60 ,0x096d5 ,0x092e0 ,//1990-1999
+  0x0c960 ,0x0d954 ,0x0d4a0 ,0x0da50 ,0x07552 ,0x056a0 ,0x0abb7 ,0x025d0 ,0x092d0 ,0x0cab5 ,//2000-2009
+  0x0a950 ,0x0b4a0 ,0x0baa4 ,0x0ad50 ,0x055d9 ,0x04ba0 ,0x0a5b0 ,0x15176 ,0x052b0 ,0x0a930 ,//2010-2019
+  0x07954 ,0x06aa0 ,0x0ad50 ,0x05b52 ,0x04b60 ,0x0a6e6 ,0x0a4e0 ,0x0d260 ,0x0ea65 ,0x0d530 ,//2020-2029
+  0x05aa0 ,0x076a3 ,0x096d0 ,0x04afb ,0x04ad0 ,0x0a4d0 ,0x1d0b6 ,0x0d250 ,0x0d520 ,0x0dd45 ,//2030-2039
+  0x0b5a0 ,0x056d0 ,0x055b2 ,0x049b0 ,0x0a577 ,0x0a4b0 ,0x0aa50 ,0x1b255 ,0x06d20 ,0x0ada0 ,//2040-2049
+  0x14b63 ,0x09370 ,0x049f8 ,0x04970 ,0x064b0 ,0x168a6 ,0x0ea50 ,0x06b20 ,0x1a6c4 ,0x0aae0 ,//2050-2059
+  0x092e0 ,0x0d2e3 ,0x0c960 ,0x0d557 ,0x0d4a0 ,0x0da50 ,0x05d55 ,0x056a0 ,0x0a6d0 ,0x055d4 ,//2060-2069
+  0x052d0 ,0x0a9b8 ,0x0a950 ,0x0b4a0 ,0x0b6a6 ,0x0ad50 ,0x055a0 ,0x0aba4 ,0x0a5b0 ,0x052b0 ,//2070-2079
+  0x0b273 ,0x06930 ,0x07337 ,0x06aa0 ,0x0ad50 ,0x14b55 ,0x04b60 ,0x0a570 ,0x054e4 ,0x0d160 ,//2080-2089
+  0x0e968 ,0x0d520 ,0x0daa0 ,0x16aa6 ,0x056d0 ,0x04ae0 ,0x0a9d4 ,0x0a4d0 ,0x0d150 ,0x0f252 ,//2090-2099
+  0x0d520 ,//2100-2100
+];
+
+// 每年 24 节气的公历「日」速查表：每条 30 位十六进制按 5 位一组转十进制后，
+// 以 1+2+1+2 位数字编码 4 个节气的日期（单数节气为个位日，双数节气为两位日）。
+const LUNAR_TERM_INFO = [
+  '9778397bd097c36b0b6fc9274c91aa','97b6b97bd19801ec9210c965cc920e','97bcf97c3598082c95f8c965cc920f',//1900-1902
+  '97bd0b06bdb0722c965ce1cfcc920f','b027097bd097c36b0b6fc9274c91aa','97b6b97bd19801ec9210c965cc920e',//1903-1905
+  '97bcf97c359801ec95f8c965cc920f','97bd0b06bdb0722c965ce1cfcc920f','b027097bd097c36b0b6fc9274c91aa',//1906-1908
+  '97b6b97bd19801ec9210c965cc920e','97bcf97c359801ec95f8c965cc920f','97bd0b06bdb0722c965ce1cfcc920f',//1909-1911
+  'b027097bd097c36b0b6fc9274c91aa','9778397bd19801ec9210c965cc920e','97b6b97bd19801ec95f8c965cc920f',//1912-1914
+  '97bd09801d98082c95f8e1cfcc920f','97bd097bd097c36b0b6fc9210c8dc2','9778397bd197c36c9210c9274c91aa',//1915-1917
+  '97b6b97bd19801ec95f8c965cc920e','97bd09801d98082c95f8e1cfcc920f','97bd097bd097c36b0b6fc9210c8dc2',//1918-1920
+  '9778397bd097c36c9210c9274c91aa','97b6b97bd19801ec95f8c965cc920e','97bcf97c3598082c95f8e1cfcc920f',//1921-1923
+  '97bd097bd097c36b0b6fc9210c8dc2','9778397bd097c36c9210c9274c91aa','97b6b97bd19801ec9210c965cc920e',//1924-1926
+  '97bcf97c3598082c95f8c965cc920f','97bd097bd097c35b0b6fc920fb0722','9778397bd097c36b0b6fc9274c91aa',//1927-1929
+  '97b6b97bd19801ec9210c965cc920e','97bcf97c3598082c95f8c965cc920f','97bd097bd097c35b0b6fc920fb0722',//1930-1932
+  '9778397bd097c36b0b6fc9274c91aa','97b6b97bd19801ec9210c965cc920e','97bcf97c359801ec95f8c965cc920f',//1933-1935
+  '97bd097bd097c35b0b6fc920fb0722','9778397bd097c36b0b6fc9274c91aa','97b6b97bd19801ec9210c965cc920e',//1936-1938
+  '97bcf97c359801ec95f8c965cc920f','97bd097bd097c35b0b6fc920fb0722','9778397bd097c36b0b6fc9274c91aa',//1939-1941
+  '97b6b97bd19801ec9210c965cc920e','97bcf97c359801ec95f8c965cc920f','97bd097bd07f595b0b6fc920fb0722',//1942-1944
+  '9778397bd097c36b0b6fc9210c8dc2','9778397bd19801ec9210c9274c920e','97b6b97bd19801ec95f8c965cc920f',//1945-1947
+  '97bd07f5307f595b0b0bc920fb0722','7f0e397bd097c36b0b6fc9210c8dc2','9778397bd097c36c9210c9274c920e',//1948-1950
+  '97b6b97bd19801ec95f8c965cc920f','97bd07f5307f595b0b0bc920fb0722','7f0e397bd097c36b0b6fc9210c8dc2',//1951-1953
+  '9778397bd097c36c9210c9274c91aa','97b6b97bd19801ec9210c965cc920e','97bd07f1487f595b0b0bc920fb0722',//1954-1956
+  '7f0e397bd097c36b0b6fc9210c8dc2','9778397bd097c36b0b6fc9274c91aa','97b6b97bd19801ec9210c965cc920e',//1957-1959
+  '97bcf7f1487f595b0b0bb0b6fb0722','7f0e397bd097c35b0b6fc920fb0722','9778397bd097c36b0b6fc9274c91aa',//1960-1962
+  '97b6b97bd19801ec9210c965cc920e','97bcf7f1487f595b0b0bb0b6fb0722','7f0e397bd097c35b0b6fc920fb0722',//1963-1965
+  '9778397bd097c36b0b6fc9274c91aa','97b6b97bd19801ec9210c965cc920e','97bcf7f1487f531b0b0bb0b6fb0722',//1966-1968
+  '7f0e397bd097c35b0b6fc920fb0722','9778397bd097c36b0b6fc9274c91aa','97b6b97bd19801ec9210c965cc920e',//1969-1971
+  '97bcf7f1487f531b0b0bb0b6fb0722','7f0e397bd07f595b0b6fc920fb0722','9778397bd097c36b0b6fc9274c91aa',//1972-1974
+  '97b6b97bd19801ec9210c9274c920e','97bcf7f0e47f531b0b0bb0b6fb0722','7f0e397bd07f595b0b0bc920fb0722',//1975-1977
+  '9778397bd097c36b0b6fc9210c91aa','97b6b97bd197c36c9210c9274c920e','97bcf7f0e47f531b0b0bb0b6fb0722',//1978-1980
+  '7f0e397bd07f595b0b0bc920fb0722','9778397bd097c36b0b6fc9210c8dc2','9778397bd097c36c9210c9274c920e',//1981-1983
+  '97b6b7f0e47f531b0723b0b6fb0722','7f0e37f5307f595b0b0bc920fb0722','7f0e397bd097c36b0b6fc9210c8dc2',//1984-1986
+  '9778397bd097c36b0b70c9274c91aa','97b6b7f0e47f531b0723b0b6fb0721','7f0e37f1487f595b0b0bb0b6fb0722',//1987-1989
+  '7f0e397bd097c35b0b6fc9210c8dc2','9778397bd097c36b0b6fc9274c91aa','97b6b7f0e47f531b0723b0b6fb0721',//1990-1992
+  '7f0e27f1487f595b0b0bb0b6fb0722','7f0e397bd097c35b0b6fc920fb0722','9778397bd097c36b0b6fc9274c91aa',//1993-1995
+  '97b6b7f0e47f531b0723b0b6fb0721','7f0e27f1487f531b0b0bb0b6fb0722','7f0e397bd097c35b0b6fc920fb0722',//1996-1998
+  '9778397bd097c36b0b6fc9274c91aa','97b6b7f0e47f531b0723b0b6fb0721','7f0e27f1487f531b0b0bb0b6fb0722',//1999-2001
+  '7f0e397bd097c35b0b6fc920fb0722','9778397bd097c36b0b6fc9274c91aa','97b6b7f0e47f531b0723b0b6fb0721',//2002-2004
+  '7f0e27f1487f531b0b0bb0b6fb0722','7f0e397bd07f595b0b0bc920fb0722','9778397bd097c36b0b6fc9274c91aa',//2005-2007
+  '97b6b7f0e47f531b0723b0787b0721','7f0e27f0e47f531b0b0bb0b6fb0722','7f0e397bd07f595b0b0bc920fb0722',//2008-2010
+  '9778397bd097c36b0b6fc9210c91aa','97b6b7f0e47f149b0723b0787b0721','7f0e27f0e47f531b0723b0b6fb0722',//2011-2013
+  '7f0e397bd07f595b0b0bc920fb0722','9778397bd097c36b0b6fc9210c8dc2','977837f0e37f149b0723b0787b0721',//2014-2016
+  '7f07e7f0e47f531b0723b0b6fb0722','7f0e37f5307f595b0b0bc920fb0722','7f0e397bd097c35b0b6fc9210c8dc2',//2017-2019
+  '977837f0e37f14998082b0787b0721','7f07e7f0e47f531b0723b0b6fb0721','7f0e37f1487f595b0b0bb0b6fb0722',//2020-2022
+  '7f0e397bd097c35b0b6fc9210c8dc2','977837f0e37f14998082b0787b06bd','7f07e7f0e47f531b0723b0b6fb0721',//2023-2025
+  '7f0e27f1487f531b0b0bb0b6fb0722','7f0e397bd097c35b0b6fc920fb0722','977837f0e37f14998082b0787b06bd',//2026-2028
+  '7f07e7f0e47f531b0723b0b6fb0721','7f0e27f1487f531b0b0bb0b6fb0722','7f0e397bd097c35b0b6fc920fb0722',//2029-2031
+  '977837f0e37f14998082b0787b06bd','7f07e7f0e47f531b0723b0b6fb0721','7f0e27f1487f531b0b0bb0b6fb0722',//2032-2034
+  '7f0e397bd07f595b0b0bc920fb0722','977837f0e37f14998082b0787b06bd','7f07e7f0e47f531b0723b0b6fb0721',//2035-2037
+  '7f0e27f1487f531b0b0bb0b6fb0722','7f0e397bd07f595b0b0bc920fb0722','977837f0e37f14998082b0787b06bd',//2038-2040
+  '7f07e7f0e47f149b0723b0787b0721','7f0e27f0e47f531b0b0bb0b6fb0722','7f0e397bd07f595b0b0bc920fb0722',//2041-2043
+  '977837f0e37f14998082b0723b06bd','7f07e7f0e37f149b0723b0787b0721','7f0e27f0e47f531b0723b0b6fb0722',//2044-2046
+  '7f0e397bd07f595b0b0bc920fb0722','977837f0e37f14898082b0723b02d5','7ec967f0e37f14998082b0787b0721',//2047-2049
+  '7f07e7f0e47f531b0723b0b6fb0722','7f0e37f1487f595b0b0bb0b6fb0722','7f0e37f0e37f14898082b0723b02d5',//2050-2052
+  '7ec967f0e37f14998082b0787b0721','7f07e7f0e47f531b0723b0b6fb0722','7f0e37f1487f531b0b0bb0b6fb0722',//2053-2055
+  '7f0e37f0e37f14898082b0723b02d5','7ec967f0e37f14998082b0787b06bd','7f07e7f0e47f531b0723b0b6fb0721',//2056-2058
+  '7f0e37f1487f531b0b0bb0b6fb0722','7f0e37f0e37f14898082b072297c35','7ec967f0e37f14998082b0787b06bd',//2059-2061
+  '7f07e7f0e47f531b0723b0b6fb0721','7f0e27f1487f531b0b0bb0b6fb0722','7f0e37f0e37f14898082b072297c35',//2062-2064
+  '7ec967f0e37f14998082b0787b06bd','7f07e7f0e47f531b0723b0b6fb0721','7f0e27f1487f531b0b0bb0b6fb0722',//2065-2067
+  '7f0e37f0e366aa89801eb072297c35','7ec967f0e37f14998082b0787b06bd','7f07e7f0e47f149b0723b0787b0721',//2068-2070
+  '7f0e27f1487f531b0b0bb0b6fb0722','7f0e37f0e366aa89801eb072297c35','7ec967f0e37f14998082b0723b06bd',//2071-2073
+  '7f07e7f0e47f149b0723b0787b0721','7f0e27f0e47f531b0723b0b6fb0722','7f0e37f0e366aa89801eb072297c35',//2074-2076
+  '7ec967f0e37f14998082b0723b06bd','7f07e7f0e37f14998083b0787b0721','7f0e27f0e47f531b0723b0b6fb0722',//2077-2079
+  '7f0e37f0e366aa89801eb072297c35','7ec967f0e37f14898082b0723b02d5','7f07e7f0e37f14998082b0787b0721',//2080-2082
+  '7f07e7f0e47f531b0723b0b6fb0722','7f0e36665b66aa89801e9808297c35','665f67f0e37f14898082b0723b02d5',//2083-2085
+  '7ec967f0e37f14998082b0787b0721','7f07e7f0e47f531b0723b0b6fb0722','7f0e36665b66a449801e9808297c35',//2086-2088
+  '665f67f0e37f14898082b0723b02d5','7ec967f0e37f14998082b0787b06bd','7f07e7f0e47f531b0723b0b6fb0721',//2089-2091
+  '7f0e36665b66a449801e9808297c35','665f67f0e37f14898082b072297c35','7ec967f0e37f14998082b0787b06bd',//2092-2094
+  '7f07e7f0e47f531b0723b0b6fb0721','7f0e26665b66a449801e9808297c35','665f67f0e37f1489801eb072297c35',//2095-2097
+  '7ec967f0e37f14998082b0787b06bd','7f07e7f0e47f531b0723b0b6fb0721','7f0e27f1487f531b0b0bb0b6fb0722',//2098-2100
+];
+
+const LUNAR_MONTH_NAMES = ['正月', '二月', '三月', '四月', '五月', '六月', '七月', '八月', '九月', '十月', '冬月', '腊月'];
+const LUNAR_DAY_NAMES = ['初一', '初二', '初三', '初四', '初五', '初六', '初七', '初八', '初九', '初十', '十一', '十二', '十三', '十四', '十五', '十六', '十七', '十八', '十九', '二十', '廿一', '廿二', '廿三', '廿四', '廿五', '廿六', '廿七', '廿八', '廿九', '三十'];
+const SOLAR_TERM_NAMES = ['小寒', '大寒', '立春', '雨水', '惊蛰', '春分', '清明', '谷雨', '立夏', '小满', '芒种', '夏至', '小暑', '大暑', '立秋', '处暑', '白露', '秋分', '寒露', '霜降', '立冬', '小雪', '大雪', '冬至'];
+const SOLAR_FESTIVALS = { '1-1': '元旦', '2-14': '情人节', '3-8': '妇女节', '3-12': '植树节', '4-1': '愚人节', '5-1': '劳动节', '5-4': '青年节', '6-1': '儿童节', '7-1': '建党节', '8-1': '建军节', '9-10': '教师节', '10-1': '国庆节', '12-24': '平安夜', '12-25': '圣诞节' };
+const LUNAR_FESTIVALS = { '1-1': '春节', '1-15': '元宵节', '2-2': '龙抬头', '5-5': '端午节', '7-7': '七夕节', '8-15': '中秋节', '9-9': '重阳节', '12-8': '腊八节' };
+
+function lunarLeapMonth(year) {
+  return LUNAR_INFO[year - 1900] & 0xf;
+}
+
+function lunarLeapDays(year) {
+  return lunarLeapMonth(year) ? ((LUNAR_INFO[year - 1900] & 0x10000) ? 30 : 29) : 0;
+}
+
+function lunarMonthDays(year, month) {
+  return (LUNAR_INFO[year - 1900] & (0x10000 >> month)) ? 30 : 29;
+}
+
+function lunarYearDays(year) {
+  let sum = 348;
+  for (let bit = 0x8000; bit > 0x8; bit >>= 1) sum += (LUNAR_INFO[year - 1900] & bit) ? 1 : 0;
+  return sum + lunarLeapDays(year);
+}
+
+function solarTermDay(year, n) {
+  // n: 1-24（1=小寒 … 24=冬至），返回该节气落在当月的第几日；超出数据范围返回 -1。
+  const table = LUNAR_TERM_INFO[year - 1900];
+  if (!table) return -1;
+  const group = Math.floor((n - 1) / 4);
+  const decimal = parseInt('0x' + table.slice(group * 5, group * 5 + 5), 16).toString();
+  const offsets = [[0, 1], [1, 2], [3, 1], [4, 2]];
+  const [start, length] = offsets[(n - 1) % 4];
+  return parseInt(decimal.slice(start, start + length), 10);
+}
+
+function solarTermName(date) {
+  const month = date.getMonth() + 1;
+  const day = date.getDate();
+  if (day === solarTermDay(date.getFullYear(), month * 2 - 1)) return SOLAR_TERM_NAMES[(month - 1) * 2];
+  if (day === solarTermDay(date.getFullYear(), month * 2)) return SOLAR_TERM_NAMES[(month - 1) * 2 + 1];
+  return '';
+}
+
+function solarToLunar(date) {
+  const utc = Date.UTC(date.getFullYear(), date.getMonth(), date.getDate());
+  if (utc < Date.UTC(1901, 0, 1) || utc > Date.UTC(2099, 11, 31)) return null;
+  let offset = Math.floor((utc - Date.UTC(1900, 0, 31)) / 86400000);
+  let temp = 0;
+  let i = 1900;
+  for (; i < 2101 && offset > 0; i++) {
+    temp = lunarYearDays(i);
+    offset -= temp;
+  }
+  if (offset < 0) {
+    offset += temp;
+    i--;
+  }
+  const year = i;
+  const leap = lunarLeapMonth(year);
+  let isLeap = false;
+  for (i = 1; i < 13 && offset > 0; i++) {
+    if (leap > 0 && i === leap + 1 && !isLeap) {
+      --i;
+      isLeap = true;
+      temp = lunarLeapDays(year);
+    } else {
+      temp = lunarMonthDays(year, i);
+    }
+    if (isLeap && i === leap + 1) isLeap = false;
+    offset -= temp;
+  }
+  if (offset === 0 && leap > 0 && i === leap + 1) {
+    if (isLeap) {
+      isLeap = false;
+    } else {
+      isLeap = true;
+      --i;
+    }
+  }
+  if (offset < 0) {
+    offset += temp;
+    --i;
+  }
+  return { year, month: i, day: offset + 1, isLeap };
+}
+
+function lunarDayLabel(date) {
+  // 月视图日期格右上角的标签：公历节日 > 农历节日/除夕 > 节气 > 农历月名（初一）> 农历日。
+  const solarKey = `${date.getMonth() + 1}-${date.getDate()}`;
+  if (SOLAR_FESTIVALS[solarKey]) return { text: SOLAR_FESTIVALS[solarKey], type: 'festival' };
+  const lunar = solarToLunar(date);
+  if (!lunar) return { text: '', type: 'day' };
+  const lunarKey = `${lunar.month}-${lunar.day}`;
+  if (!lunar.isLeap && LUNAR_FESTIVALS[lunarKey]) return { text: LUNAR_FESTIVALS[lunarKey], type: 'festival' };
+  if (!lunar.isLeap && lunar.month === 12 && lunar.day === lunarMonthDays(lunar.year, 12)) return { text: '除夕', type: 'festival' };
+  const term = solarTermName(date);
+  if (term) return { text: term, type: 'term' };
+  if (lunar.day === 1) return { text: `${lunar.isLeap ? '闰' : ''}${LUNAR_MONTH_NAMES[lunar.month - 1]}`, type: 'month' };
+  return { text: LUNAR_DAY_NAMES[lunar.day - 1], type: 'day' };
+}
+
 function toLocalIsoWithOffset(dateValue, timeValue) {
   const date = new Date(`${dateValue}T${timeValue || '00:00'}:00`);
   if (Number.isNaN(date.getTime())) throw new Error('日期或时间格式无效。');
@@ -458,7 +657,7 @@ class DidaCalendarView extends ItemView {
     super(leaf);
     this.plugin = plugin;
     // 'year' was removed in v0.2.5; older saved settings fall back to month.
-    this.mode = ['day', 'week', 'month'].includes(plugin.settings.selectedView) ? plugin.settings.selectedView : 'month';
+    this.mode = ['day', 'week', 'month', 'mini'].includes(plugin.settings.selectedView) ? plugin.settings.selectedView : 'month';
     this.selectedDate = parseLocalDate(plugin.settings.lastSelectedDate) || dateOnly(new Date());
     this.displayDate = new Date(this.selectedDate);
     this.root = null;
@@ -509,7 +708,7 @@ class DidaCalendarView extends ItemView {
     makeButton(nav, '今天', 'dida-today-button', () => this.goToday());
 
     const tabs = calendarSection.createDiv({ cls: 'dida-view-tabs' });
-    for (const [key, label] of [['day', '日'], ['week', '周'], ['month', '月']]) {
+    for (const [key, label] of [['day', '日'], ['week', '周'], ['month', '月'], ['mini', '迷你']]) {
       makeButton(tabs, label, `dida-view-tab ${this.mode === key ? 'is-active' : ''}`, () => {
         this.mode = key;
         this.plugin.settings.selectedView = key;
@@ -521,6 +720,7 @@ class DidaCalendarView extends ItemView {
     this.calendarCanvas = calendarSection.createDiv({ cls: 'dida-calendar-canvas' });
     this.updatePeriodTitle(title);
     if (this.mode === 'month') this.renderMonth(this.calendarCanvas);
+    else if (this.mode === 'mini') this.renderMiniMonth(this.calendarCanvas);
     else if (this.mode === 'week') this.renderWeek(this.calendarCanvas);
     else this.renderDayTimeline(this.calendarCanvas);
 
@@ -530,7 +730,7 @@ class DidaCalendarView extends ItemView {
 
   updatePeriodTitle(title) {
     const d = this.displayDate;
-    if (this.mode === 'month') title.setText(`${d.getFullYear()}年${d.getMonth() + 1}月`);
+    if (this.mode === 'month' || this.mode === 'mini') title.setText(`${d.getFullYear()}年${d.getMonth() + 1}月`);
     else if (this.mode === 'week') {
       const start = startOfIsoWeek(d);
       const end = addDays(start, 6);
@@ -540,7 +740,7 @@ class DidaCalendarView extends ItemView {
 
   shiftPeriod(direction) {
     const next = new Date(this.displayDate);
-    if (this.mode === 'month') next.setMonth(next.getMonth() + direction);
+    if (this.mode === 'month' || this.mode === 'mini') next.setMonth(next.getMonth() + direction);
     else if (this.mode === 'week') next.setDate(next.getDate() + direction * 7);
     else next.setDate(next.getDate() + direction);
     this.displayDate = next;
@@ -569,6 +769,178 @@ class DidaCalendarView extends ItemView {
   }
 
   renderMonth(parent) {
+    // 完整月历：周数列 + 7 列日期格，跨天任务以横条跨列显示，单日任务以事件条显示。
+    const wrap = parent.createDiv({ cls: 'dida-month-full' });
+    const head = wrap.createDiv({ cls: 'dida-month-full-head' });
+    safeText(head, 'div', '', 'dida-month-full-corner');
+    ['周一', '周二', '周三', '周四', '周五', '周六', '周日'].forEach((label, index) => {
+      safeText(head, 'div', label, `dida-month-full-weekday ${index >= 5 ? 'is-weekend' : ''}`);
+    });
+
+    const monthStart = new Date(this.displayDate.getFullYear(), this.displayDate.getMonth(), 1);
+    const gridStart = startOfIsoWeek(monthStart);
+    const monthEnd = new Date(this.displayDate.getFullYear(), this.displayDate.getMonth() + 1, 0);
+    const rows = Math.ceil(((monthEnd - gridStart) / 86400000 + 1) / 7);
+    const todayKey = localDateString(dateOnly(new Date()));
+    for (let week = 0; week < rows; week++) {
+      const weekStart = addDays(gridStart, week * 7);
+      const weekInfo = getIsoWeek(weekStart);
+      const row = wrap.createDiv({ cls: 'dida-month-full-week' });
+      makeButton(row, `${weekInfo.week}周`, 'dida-month-full-weeknum', () => {
+        new WeeklyReportModal(this.app, this.plugin, weekStart).open();
+      }, `创建或打开 ${weekInfo.year} 年第 ${weekInfo.week} 周周报`);
+      const body = row.createDiv({ cls: 'dida-month-full-body' });
+      const laneCount = this.renderMonthSpanLanes(body, weekStart);
+      for (let day = 0; day < 7; day++) {
+        this.renderMonthFullCell(body, addDays(weekStart, day), todayKey, laneCount + 1, day + 1);
+      }
+    }
+  }
+
+  collectMonthSpanLanes(weekStart) {
+    // 起止日期不同的跨天任务在本周内按泳道排布，避免横条互相重叠。
+    const startKey = localDateString(weekStart);
+    const endKey = localDateString(addDays(weekStart, 6));
+    const spans = [];
+    for (const task of this.plugin.settings.cachedTasks || []) {
+      const from = calendarDateKey(task.startDate || task.dueDate);
+      const to = calendarDateKey(task.dueDate || task.startDate);
+      if (!from || !to || to <= from) continue;
+      if (to < startKey || from > endKey) continue;
+      spans.push({ task, from, to });
+    }
+    spans.sort((a, b) => (a.from < b.from ? -1 : a.from > b.from ? 1 : String(a.task.title || '').localeCompare(String(b.task.title || ''))));
+    const lanes = [];
+    for (const item of spans) {
+      let lane = 0;
+      while (lanes[lane] && lanes[lane].some(other => item.from <= other.to && other.from <= item.to)) lane++;
+      (lanes[lane] = lanes[lane] || []).push(item);
+    }
+    return lanes;
+  }
+
+  renderMonthSpanLanes(body, weekStart) {
+    const lanes = this.collectMonthSpanLanes(weekStart);
+    lanes.forEach((lane, laneIndex) => {
+      for (const item of lane) {
+        const done = this.isTaskDone(item.task);
+        const fromIndex = Math.max(0, Math.round((parseLocalDate(item.from) - weekStart) / 86400000));
+        const toIndex = Math.min(6, Math.round((parseLocalDate(item.to) - weekStart) / 86400000));
+        const bar = body.createDiv({ cls: `dida-month-full-span ${done ? 'is-complete' : ''}` });
+        bar.style.gridColumn = `${fromIndex + 1} / ${toIndex + 2}`;
+        bar.style.gridRow = String(laneIndex + 1);
+        const color = sanitizeProjectColor(item.task.projectColor || this.plugin.getProjectColor(item.task.projectId));
+        if (color && !done) bar.style.setProperty('--dida-project-color', color);
+        const check = makeButton(bar, done ? '✓' : '', 'dida-month-full-check', event => {
+          event.stopPropagation();
+          void this.markTaskDone(item.task);
+        }, done ? '已完成' : '完成任务');
+        safeText(bar, 'span', item.task.title || '未命名任务', 'dida-month-full-chiptitle');
+        const timeLabel = this.taskTimeLabel(item.task);
+        if (timeLabel) safeText(bar, 'span', timeLabel, 'dida-month-full-chiptime');
+        bar.addEventListener('click', event => {
+          if (event.target === check) return;
+          new TaskDetailsModal(this.app, this.plugin, item.task).open();
+        });
+        this.attachTaskDragSource(bar, item.task);
+      }
+    });
+    return lanes.length;
+  }
+
+  renderMonthFullCell(body, date, todayKey, gridRow, gridColumn) {
+    const key = localDateString(date);
+    const isSelected = key === localDateString(this.selectedDate);
+    const isToday = key === todayKey;
+    const cell = body.createDiv({ cls: `dida-month-full-cell ${date.getMonth() !== this.displayDate.getMonth() ? 'is-outside' : ''} ${isSelected ? 'is-selected' : ''} ${isToday ? 'is-today' : ''}` });
+    cell.style.gridColumn = String(gridColumn);
+    cell.style.gridRow = String(gridRow);
+    cell.addEventListener('click', () => this.selectDate(date));
+    this.attachTaskDropTarget(cell, date);
+
+    const head = cell.createDiv({ cls: 'dida-month-full-cellhead' });
+    safeText(head, 'span', String(date.getDate()), 'dida-month-full-daynum');
+    const label = lunarDayLabel(date);
+    if (label.text) safeText(head, 'span', label.text, `dida-month-full-lunar is-${label.type}`);
+
+    // 单日任务进入事件条；跨天任务已由横条呈现，不再重复。
+    const dayTasks = (this.plugin.settings.cachedTasks || []).filter(task => {
+      const from = calendarDateKey(task.startDate || task.dueDate);
+      const to = calendarDateKey(task.dueDate || task.startDate);
+      return from && to && from === to && getTaskCalendarDate(task) === key;
+    });
+    if (!dayTasks.length) return;
+    dayTasks.sort((a, b) => this.monthChipSortValue(a) - this.monthChipSortValue(b));
+    const maxChips = 3;
+    const chips = cell.createDiv({ cls: 'dida-month-full-chips' });
+    for (const task of dayTasks.slice(0, maxChips)) this.renderMonthChip(chips, task);
+    const hidden = dayTasks.length - maxChips;
+    if (hidden > 0) {
+      makeButton(chips, `+${hidden}`, 'dida-month-full-more', event => {
+        event.stopPropagation();
+        this.selectDate(date);
+      }, `查看当天全部 ${dayTasks.length} 项任务`);
+    }
+  }
+
+  monthChipSortValue(task) {
+    // 全天任务排最前，其余按开始时间升序。
+    if (task.isAllDay) return 0;
+    const value = task.startDate || task.dueDate;
+    const parsed = value ? new Date(value) : null;
+    return parsed && !Number.isNaN(parsed.getTime()) ? parsed.getHours() * 60 + parsed.getMinutes() : 24 * 60;
+  }
+
+  renderMonthChip(parent, task) {
+    const done = this.isTaskDone(task);
+    const chip = parent.createDiv({ cls: `dida-month-full-chip ${done ? 'is-complete' : ''}` });
+    const color = sanitizeProjectColor(task.projectColor || this.plugin.getProjectColor(task.projectId));
+    if (color && !done) chip.style.setProperty('--dida-project-color', color);
+    const check = makeButton(chip, done ? '✓' : '', 'dida-month-full-check', event => {
+      event.stopPropagation();
+      void this.markTaskDone(task);
+    }, done ? '已完成' : '完成任务');
+    safeText(chip, 'span', task.title || '未命名任务', 'dida-month-full-chiptitle');
+    const timeLabel = this.taskTimeLabel(task);
+    if (timeLabel) safeText(chip, 'span', timeLabel, 'dida-month-full-chiptime');
+    chip.addEventListener('click', event => {
+      if (event.target === check) return;
+      new TaskDetailsModal(this.app, this.plugin, task).open();
+    });
+    this.attachTaskDragSource(chip, task);
+  }
+
+  isTaskDone(task) {
+    return Number(task.status) === 2 || task.completed === true;
+  }
+
+  taskTimeLabel(task) {
+    if (task.isAllDay) return '';
+    const value = task.startDate || task.dueDate;
+    if (!value) return '';
+    const parsed = new Date(value);
+    if (Number.isNaN(parsed.getTime())) return '';
+    return `${parsed.getHours()}:${String(parsed.getMinutes()).padStart(2, '0')}`;
+  }
+
+  async markTaskDone(task) {
+    if (this.isTaskDone(task)) {
+      new Notice('首版暂不提供重新打开已完成任务，避免误改远端状态。');
+      return;
+    }
+    try {
+      await this.plugin.api.completeTask(task);
+      task.status = 2;
+      task.completed = true;
+      await this.plugin.saveData(this.plugin.settings);
+      this.render();
+      new Notice('任务已完成。');
+    } catch (error) {
+      new Notice(`完成任务失败：${error.message}`);
+    }
+  }
+
+  renderMiniMonth(parent) {
     const grid = parent.createDiv({ cls: 'dida-month-grid' });
     ['周', '一', '二', '三', '四', '五', '六', '日'].forEach((label, index) => {
       safeText(grid, 'div', label, `dida-weekday ${index === 0 ? 'dida-weekday-number' : ''}`);
@@ -813,22 +1185,9 @@ class DidaCalendarView extends ItemView {
     if (projectColor && !done) row.style.setProperty('--dida-project-color', projectColor);
     row.setAttribute('aria-label', '拖动任务可调整日期');
     this.attachTaskDragSource(row, task);
-    const check = makeButton(row, done ? '✓' : '', `dida-task-check ${done ? 'is-checked' : ''}`, async event => {
+    const check = makeButton(row, done ? '✓' : '', `dida-task-check ${done ? 'is-checked' : ''}`, event => {
       event?.stopPropagation?.();
-      if (done) {
-        new Notice('首版暂不提供重新打开已完成任务，避免误改远端状态。');
-        return;
-      }
-      try {
-        await this.plugin.api.completeTask(task);
-        task.status = 2;
-        task.completed = true;
-        await this.plugin.saveData(this.plugin.settings);
-        this.render();
-        new Notice('任务已完成。');
-      } catch (error) {
-        new Notice(`完成任务失败：${error.message}`);
-      }
+      void this.markTaskDone(task);
     }, done ? '已完成' : '完成任务');
     const body = row.createDiv({ cls: 'dida-task-main' });
     safeText(body, 'div', task.title || '未命名任务', 'dida-task-title');
@@ -2030,6 +2389,10 @@ DidaObsidianPlugin.__test = {
   toLocalIsoWithOffset,
   shiftIsoDateTime,
   taskIncludesDate,
+  solarToLunar,
+  solarTermDay,
+  solarTermName,
+  lunarDayLabel,
   formatRepeatRule,
   hashText,
   hasUnsupportedNoteMarkdown,

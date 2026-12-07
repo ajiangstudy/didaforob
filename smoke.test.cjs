@@ -37,6 +37,10 @@ const {
   toLocalIsoWithOffset,
   shiftIsoDateTime,
   taskIncludesDate,
+  solarToLunar,
+  solarTermDay,
+  solarTermName,
+  lunarDayLabel,
   formatRepeatRule,
   hashText,
   hasUnsupportedNoteMarkdown,
@@ -52,6 +56,26 @@ assert.match(toLocalIsoWithOffset('2026-12-03', '14:30'), /^2026-12-03T14:30:00[
 assert.equal(localDateString(parseLocalDate(shiftIsoDateTime('2026-12-03T14:30:00-08:00', 2))), '2026-12-05');
 assert.equal(taskIncludesDate({ startDate: '2026-12-03T09:00:00+08:00', dueDate: '2026-12-05T17:00:00+08:00' }, '2026-12-04'), true);
 assert.equal(taskIncludesDate({ startDate: '2026-12-03T09:00:00+08:00', dueDate: '2026-12-05T17:00:00+08:00' }, '2026-12-06'), false);
+// 农历 / 节气 / 节日：以 2026 年 12 月滴答日历月视图截图为基准。
+assert.equal(lunarDayLabel(new Date(2026, 11, 4)).text, '廿六');
+assert.equal(lunarDayLabel(new Date(2026, 11, 6)).text, '廿八');
+assert.equal(lunarDayLabel(new Date(2026, 11, 7)).text, '大雪');
+assert.equal(lunarDayLabel(new Date(2026, 11, 7)).type, 'term');
+assert.equal(lunarDayLabel(new Date(2026, 11, 8)).text, '三十');
+assert.equal(lunarDayLabel(new Date(2026, 11, 9)).text, '冬月');
+assert.equal(lunarDayLabel(new Date(2026, 11, 9)).type, 'month');
+assert.equal(lunarDayLabel(new Date(2026, 11, 22)).text, '冬至');
+assert.equal(lunarDayLabel(new Date(2026, 11, 24)).text, '平安夜');
+assert.equal(lunarDayLabel(new Date(2026, 11, 25)).text, '圣诞节');
+assert.equal(lunarDayLabel(new Date(2027, 0, 1)).text, '元旦');
+assert.equal(lunarDayLabel(new Date(2026, 1, 17)).text, '春节');
+assert.equal(lunarDayLabel(new Date(2026, 8, 25)).text, '中秋节');
+assert.equal(lunarDayLabel(new Date(2025, 0, 29)).text, '春节');
+assert.equal(solarTermDay(2026, 23), 7);
+assert.equal(solarTermDay(2026, 24), 22);
+assert.equal(solarTermName(new Date(2026, 3, 5)), '清明');
+assert.deepEqual(solarToLunar(new Date(2025, 6, 25)), { year: 2025, month: 6, day: 1, isLeap: true });
+assert.deepEqual(solarToLunar(new Date(2026, 11, 9)), { year: 2026, month: 11, day: 1, isLeap: false });
 assert.equal(formatRepeatRule('RRULE:FREQ=DAILY;INTERVAL=1'), '每天');
 assert.equal(formatRepeatRule('RRULE:FREQ=WEEKLY;BYDAY=MO,WE,FR'), '每周（周一、三、五）');
 assert.equal(formatRepeatRule('RRULE:FREQ=MONTHLY;BYMONTHDAY=15'), '每月（每月15日）');
