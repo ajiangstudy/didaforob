@@ -63,17 +63,19 @@
 .dida-view-tab.is-active { background: var(--background-primary); color: var(--text-normal); font-weight: 700; box-shadow: var(--dida-shadow-sm); }
 
 /* ─ Collapsible list filter ────────────────────────────── */
-.dida-filter-collapsible { margin-bottom: 8px; }
-.dida-filter-toggle-row { display: flex; align-items: center; gap: 6px; min-height: 22px; }
-.dida-filter-toggle-btn { display: inline-flex; align-items: center; gap: 4px; border: 0; background: transparent; color: var(--text-faint); font-size: 9.5px; font-weight: 600; padding: 2px 6px 2px 2px; border-radius: 6px; transition: background .15s var(--dida-ease), color .15s var(--dida-ease); }
-.dida-filter-toggle-btn:hover { background: var(--dida-surface-2); color: var(--text-normal); }
+.dida-filter-icon-btn { position: relative; }
+.dida-filter-icon-btn.is-open, .dida-filter-icon-btn.has-filter { background: var(--dida-accent-soft); color: var(--dida-accent-strong); }
+.dida-filter-icon-btn.is-open:hover, .dida-filter-icon-btn.has-filter:hover { background: color-mix(in srgb, var(--dida-accent) 18%, transparent); color: var(--dida-accent-strong); }
+.dida-filter-bars { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2.5px; width: 14px; height: 14px; pointer-events: none; }
+.dida-filter-bar-line { display: block; height: 1.5px; border-radius: 999px; background: currentColor; }
+.dida-filter-bar-line:nth-child(1) { width: 12px; }
+.dida-filter-bar-line:nth-child(2) { width: 8px; }
+.dida-filter-bar-line:nth-child(3) { width: 4px; }
+.dida-filter-indicator-dot { position: absolute; top: 4px; right: 4px; width: 6px; height: 6px; border-radius: 50%; background: var(--dida-project-color, var(--dida-accent)); box-shadow: 0 0 0 1.5px var(--background-primary); pointer-events: none; }
 .dida-filter-caret { font-size: 9px; width: 10px; text-align: center; opacity: .8; }
-.dida-filter-collapsed-active { display: inline-flex; align-items: center; gap: 4px; min-width: 0; padding: 1px 7px; border-radius: 999px; background: var(--dida-surface-2); color: var(--text-normal); font-size: 9px; }
-.dida-filter-collapsed-names { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; max-width: 140px; }
-.dida-filter-clear-mini { width: 17px; height: 17px; border: 0; border-radius: 50%; background: var(--dida-accent-soft); color: var(--dida-accent-strong); font-size: 11px; line-height: 1; display: grid; place-items: center; padding: 0; transition: background .15s var(--dida-ease); }
-.dida-filter-clear-mini:hover { background: color-mix(in srgb, var(--dida-accent) 22%, transparent); }
 
-.dida-project-filter { display: flex; align-items: center; gap: 5px; overflow-x: auto; padding: 5px 0 2px; scrollbar-width: none; }
+.dida-filter-collapsible { margin-bottom: 8px; }
+.dida-project-filter { display: flex; align-items: center; gap: 5px; overflow-x: auto; padding: 0 0 2px; scrollbar-width: none; }
 .dida-project-filter::-webkit-scrollbar { display: none; }
 .dida-filter-pill { flex: none; display: inline-flex; align-items: center; gap: 4px; border: 1px solid var(--dida-line); border-radius: 999px; padding: 2px 8px; background: transparent; color: var(--text-muted); font-size: 9px; font-weight: 550; line-height: 1.5; transition: background .15s var(--dida-ease), border-color .15s var(--dida-ease), color .15s var(--dida-ease); }
 .dida-filter-pill:hover { background: var(--dida-surface-2); color: var(--text-normal); }
@@ -164,9 +166,16 @@
 .dida-month-full-chip.is-complete .dida-month-full-chiptitle, .dida-month-full-span.is-complete .dida-month-full-chiptitle { text-decoration: line-through; }
 .dida-month-full-chiptitle { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .dida-month-full-chiptime { flex: none; color: var(--text-muted); font-size: 8px; }
-.dida-month-full-check { flex: none; width: 12px; height: 12px; padding: 0; display: grid; place-items: center; border: 1px solid color-mix(in srgb, var(--text-muted) 55%, transparent); border-radius: 4px; background: transparent; color: transparent; font-size: 8px; line-height: 1; }
-.dida-month-full-check.is-checked, .is-complete .dida-month-full-check { background: var(--dida-accent); border-color: var(--dida-accent); color: #fff; }
-.is-complete .dida-month-full-check { opacity: .55; }
+.dida-month-full-check, .dida-chip-check { flex: none; padding: 0; display: grid; place-items: center; border: 1.25px solid color-mix(in srgb, var(--text-muted) 55%, transparent); background: transparent; color: transparent; line-height: 1; transition: border-color .15s var(--dida-ease), background .15s var(--dida-ease); }
+.dida-month-full-check { width: 12px; height: 12px; border-radius: 4px; font-size: 8px; }
+.dida-chip-check { width: 11px; height: 11px; border-radius: 3.5px; font-size: 7.5px; }
+.dida-month-full-check:hover, .dida-chip-check:hover { border-color: var(--dida-accent); background: var(--dida-accent-soft); }
+.dida-month-full-check.is-priority-high, .dida-chip-check.is-priority-high { border-color: #e05a47; }
+.dida-month-full-check.is-priority-med, .dida-chip-check.is-priority-med { border-color: #e89c38; }
+.dida-month-full-check.is-priority-low, .dida-chip-check.is-priority-low { border-color: #4b96e6; }
+.dida-month-full-check.is-checked, .is-complete .dida-month-full-check,
+.dida-chip-check.is-checked, .is-complete .dida-chip-check { background: var(--color-green, #63987b); border-color: var(--color-green, #63987b); color: #fff; }
+.is-complete .dida-month-full-check, .is-complete .dida-chip-check { opacity: .6; }
 .dida-month-full-more { border: 0; background: transparent; color: var(--text-muted); font-size: 8px; font-weight: 650; text-align: left; padding: 0 4px; border-radius: 4px; }
 .dida-month-full-more:hover { color: var(--dida-accent-strong); background: var(--dida-accent-soft); }
 .dida-month-full-chip[draggable="true"], .dida-month-full-span[draggable="true"] { cursor: grab; }
@@ -188,9 +197,12 @@
 .dida-week-allday-label, .dida-day-allday-label { display: flex; align-items: center; justify-content: flex-end; padding: 4px 5px 4px 0; font-size: 8px; color: var(--text-faint); background: var(--dida-surface-2); border-bottom: 1px solid var(--dida-line); }
 .dida-week-allday-cell { min-width: 0; display: flex; flex-direction: column; gap: 2px; padding: 3px 2px; background: var(--dida-surface-2); border-bottom: 1px solid var(--dida-line); border-left: 1px solid var(--dida-line-soft); }
 .dida-day-allday-cell { min-width: 0; display: flex; flex-wrap: wrap; gap: 4px; padding: 4px 6px; background: var(--dida-surface-2); border-bottom: 1px solid var(--dida-line); }
-.dida-allday-chip { display: block; max-width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; padding: 1px 6px; border-radius: 5px; font-size: 8.5px; line-height: 1.5; background: color-mix(in srgb, var(--dida-project-color, var(--dida-accent)) 22%, var(--background-primary)); border-left: 2px solid var(--dida-project-color, var(--dida-accent)); color: var(--text-normal); cursor: grab; transition: filter .15s var(--dida-ease); }
+.dida-allday-chip { display: flex; align-items: center; gap: 3px; min-width: 0; max-width: 100%; padding: 1px 5px; border-radius: 5px; font-size: 8.5px; line-height: 1.5; background: color-mix(in srgb, var(--dida-project-color, var(--dida-accent)) 22%, var(--background-primary)); border-left: 2px solid var(--dida-project-color, var(--dida-accent)); color: var(--text-normal); cursor: grab; transition: filter .15s var(--dida-ease); }
+.dida-day-allday-cell .dida-allday-chip { display: inline-flex; gap: 4px; padding: 1px 6px; }
+.dida-allday-chip-title { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .dida-allday-chip:hover { filter: brightness(.96); }
-.dida-allday-chip.is-complete { background: var(--background-primary); border-left-color: var(--text-faint); color: var(--text-faint); text-decoration: line-through; }
+.dida-allday-chip.is-complete { background: var(--background-primary); border-left-color: var(--text-faint); color: var(--text-faint); }
+.dida-allday-chip.is-complete .dida-allday-chip-title { text-decoration: line-through; }
 
 .dida-week-time-label { min-height: 23px; padding: 3px 4px 0 0; text-align: right; border-bottom: 1px solid var(--dida-line); color: var(--text-faint); font-size: 8px; }
 .dida-week-time-label.is-half, .dida-hour-label.is-half { border-bottom-color: var(--dida-line-soft); }
@@ -202,11 +214,17 @@
 .dida-now-line { position: absolute; left: 0; right: 0; height: 1.5px; background: #e05a47; pointer-events: none; z-index: 2; }
 .dida-now-line::before { content: ''; position: absolute; left: -3px; top: -2.25px; width: 6px; height: 6px; border-radius: 50%; background: #e05a47; }
 
-.dida-time-event { display: block; overflow: hidden; max-height: 20px; white-space: nowrap; text-overflow: ellipsis; margin: 1px 2px; padding: 2px 6px; border-radius: 6px; background: color-mix(in srgb, var(--dida-project-color, var(--dida-accent)) 22%, var(--background-primary)); color: var(--text-normal); border-left: 2px solid var(--dida-project-color, var(--dida-accent)); font-size: 8.5px; pointer-events: auto; cursor: grab; transition: filter .15s var(--dida-ease); }
-.dida-time-event-time { margin-right: 5px; color: var(--text-muted); font-size: 8px; font-weight: 600; }
-.dida-time-event.is-complete { background: var(--dida-surface-2); border-left-color: var(--text-faint); color: var(--text-faint); text-decoration: line-through; }
+.dida-time-event { display: flex; align-items: center; gap: 3px; min-width: 0; overflow: hidden; max-height: 20px; margin: 1px 2px; padding: 2px 5px; border-radius: 6px; background: color-mix(in srgb, var(--dida-project-color, var(--dida-accent)) 22%, var(--background-primary)); color: var(--text-normal); border-left: 2px solid var(--dida-project-color, var(--dida-accent)); font-size: 8.5px; line-height: 1.35; pointer-events: auto; cursor: grab; transition: filter .15s var(--dida-ease); }
+.dida-time-event-time { flex: none; margin-right: 2px; color: var(--text-muted); font-size: 8px; font-weight: 600; }
+.dida-time-event-title { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.dida-time-event.is-complete { background: var(--dida-surface-2); border-left-color: var(--text-faint); color: var(--text-faint); }
+.dida-time-event.is-complete .dida-time-event-title { text-decoration: line-through; }
 .dida-time-event.is-complete .dida-time-event-time { color: var(--text-faint); }
 .dida-time-event:hover { filter: brightness(.96); }
+@container (max-width: 360px) {
+  .dida-week-time-grid .dida-time-event, .dida-week-allday-cell .dida-allday-chip { gap: 2px; padding: 1px 3px; }
+  .dida-week-time-grid .dida-chip-check { width: 10px; height: 10px; font-size: 7px; }
+}
 
 .dida-day-timeline { display: grid; grid-template-columns: 42px minmax(0, 1fr); max-height: 390px; overflow: auto; overscroll-behavior: contain; }
 .dida-hour-label, .dida-hour-slot { min-height: 23px; border-bottom: 1px solid var(--dida-line); }
@@ -268,7 +286,10 @@
 .dida-modal .setting-item-name { font-size: 11px; }
 .dida-modal .setting-item-description, .dida-modal-hint { font-size: 9px; color: var(--text-muted); }
 .dida-modal-subtitle, .dida-modal-label { color: var(--text-muted); font-size: 10px; }
-.dida-modal-buttons { display: flex; justify-content: flex-end; gap: 7px; margin-top: 14px; }
+.dida-modal-buttons { display: flex; align-items: center; justify-content: flex-end; gap: 7px; margin-top: 14px; }
+.dida-button-complete { margin-right: auto; border: 1px solid color-mix(in srgb, var(--color-green, #63987b) 45%, var(--dida-line)); background: color-mix(in srgb, var(--color-green, #63987b) 12%, transparent); color: var(--color-green, #63987b); border-radius: 9px; padding: 6px 10px; font-size: 10px; font-weight: 650; transition: background .15s var(--dida-ease), border-color .15s var(--dida-ease); }
+.dida-button-complete:hover { background: color-mix(in srgb, var(--color-green, #63987b) 22%, transparent); border-color: var(--color-green, #63987b); }
+.dida-modal-done-badge { margin-right: auto; display: inline-flex; align-items: center; padding: 3px 9px; border-radius: 999px; background: var(--dida-surface-2); color: var(--color-green, #63987b); font-size: 9.5px; font-weight: 650; }
 .dida-button-muted { border: 1px solid var(--dida-line); background: var(--background-primary); color: var(--text-muted); border-radius: 9px; padding: 6px 10px; font-size: 10px; transition: color .15s var(--dida-ease), border-color .15s var(--dida-ease), background .15s var(--dida-ease); }
 .dida-button-muted:hover { color: var(--text-normal); border-color: var(--text-faint); background: var(--dida-surface-2); }
 .dida-desc-input { width: 100%; min-height: 72px; resize: vertical; font-size: 11px; line-height: 1.6; border-radius: 8px; }

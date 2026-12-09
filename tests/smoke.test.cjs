@@ -199,6 +199,9 @@ assert.equal(taskMatchesSummaryRange({ startDate: '2026-12-20', dueDate: '2026-1
   assert.match(stylesSource, /\.dida-allday-chip\s*\{[^}]*var\(--dida-project-color/, 'all-day chips use project list color');
   assert.match(stylesSource, /\.dida-now-line\s*\{/, 'current-time indicator line is styled');
   assert.match(stylesSource, /\.dida-filter-pill/, 'project filter pills are styled');
+  assert.match(stylesSource, /\.dida-filter-icon-btn/, 'compact toolbar filter icon button is styled');
+  assert.match(stylesSource, /\.dida-chip-check/, 'week/day completion checkboxes are styled');
+  assert.match(stylesSource, /\.dida-button-complete/, 'task modal complete button is styled');
   assert.match(stylesSource, /\.dida-sync-button\.is-syncing/, 'sync button loading animation is styled');
 
   // Cache compaction strips unused raw API metadata while preserving all rendered fields.
@@ -367,7 +370,7 @@ assert.equal(taskMatchesSummaryRange({ startDate: '2026-12-20', dueDate: '2026-1
     assert.equal(fallbackView.mode, 'month', 'legacy mini view falls back to month');
     plugin.settings.selectedView = 'week';
 
-    // Week view renders BOTH tasks in 10:30 slot with live project colors, mutes completed tasks, and renders all-day strip.
+    // Week view renders BOTH tasks in 10:30 slot with live project colors, completion checkboxes, mutes completed tasks, and renders all-day strip.
     const view = new DidaCalendarView({}, plugin);
     view.app = plugin.app;
     view.selectedDate = parseLocalDate('2026-12-07');
@@ -377,28 +380,36 @@ assert.equal(taskMatchesSummaryRange({ startDate: '2026-12-20', dueDate: '2026-1
     view.renderWeek(weekHost);
     const weekEvents = findAllByClass(weekHost, 'dida-time-event');
     assert.equal(weekEvents.length, 3, 'week view renders all timed tasks including same-slot tasks');
-    const weekA = weekEvents.find(el => el.textContent === '任务A');
-    const weekB = weekEvents.find(el => el.textContent === '任务B');
-    const weekDone = weekEvents.find(el => el.textContent === '已完成任务');
+    const eventTitle = el => findAllByClass(el, 'dida-time-event-title')[0]?.textContent;
+    const weekA = weekEvents.find(el => eventTitle(el) === '任务A');
+    const weekB = weekEvents.find(el => eventTitle(el) === '任务B');
+    const weekDone = weekEvents.find(el => eventTitle(el) === '已完成任务');
     assert.equal(weekA.style.getPropertyValue('--dida-project-color'), '#34BAC5', 'week view prefers latest project color');
     assert.equal(weekB.style.getPropertyValue('--dida-project-color'), '#EF2D24', 'week view applies second project color');
     assert.equal(weekDone.classList.contains('is-complete'), true, 'week view marks completed tasks');
     assert.equal(weekDone.style.getPropertyValue('--dida-project-color'), '', 'completed tasks do not keep active project color');
+    assert.equal(findAllByClass(weekHost, 'dida-chip-check').length, 4, 'week view renders completion checkboxes on all timed & all-day chips');
     const weekAllDay = findAllByClass(weekHost, 'dida-allday-chip');
     assert.equal(weekAllDay.length, 1, 'week view renders all-day task strip');
     assert.equal(weekAllDay[0].style.getPropertyValue('--dida-project-color'), '#EF2D24');
+    assert.equal(findAllByClass(weekAllDay[0], 'dida-chip-check').length, 1, 'week all-day chip has completion checkbox');
 
-    // Day view applies identical list colors, time prefix, all-day strip, and completed styling.
+    // Day view applies identical list colors, time prefix, completion checkboxes, all-day strip, and completed styling.
     const dayHost = createMockEl('div');
     view.renderDayTimeline(dayHost);
     const dayEvents = findAllByClass(dayHost, 'dida-time-event');
     assert.equal(dayEvents.length, 3);
-    const dayEventTitle = el => findAllByClass(el, 'dida-time-event-title')[0]?.textContent;
-    assert.equal(dayEvents.find(el => dayEventTitle(el) === '任务A').style.getPropertyValue('--dida-project-color'), '#34BAC5');
-    assert.equal(dayEvents.find(el => dayEventTitle(el) === '任务B').style.getPropertyValue('--dida-project-color'), '#EF2D24');
-    assert.equal(dayEvents.find(el => dayEventTitle(el) === '已完成任务').classList.contains('is-complete'), true);
+    assert.equal(dayEvents.find(el => eventTitle(el) === '任务A').style.getPropertyValue('--dida-project-color'), '#34BAC5');
+    assert.equal(dayEvents.find(el => eventTitle(el) === '任务B').style.getPropertyValue('--dida-project-color'), '#EF2D24');
+    assert.equal(dayEvents.find(el => eventTitle(el) === '已完成任务').classList.contains('is-complete'), true);
     assert.equal(findAllByClass(dayHost, 'dida-time-event-time').length, 3, 'day view events show time range');
     assert.equal(findAllByClass(dayHost, 'dida-allday-chip').length, 1, 'day view renders all-day task strip');
+    assert.equal(findAllByClass(dayHost, 'dida-chip-check').length, 4, 'day view renders completion checkboxes on all timed & all-day chips');
+
+    // Month view renders completion checkboxes on task chips.
+    const monthHost = createMockEl('div');
+    view.renderMonth(monthHost);
+    assert.ok(findAllByClass(monthHost, 'dida-month-full-check').length >= 3, 'month view renders completion checkboxes on chips');
 
     // Selected task list sorts incomplete before completed (all-day first), renders tags and marks high priority.
     const listHost = createMockEl('div');
@@ -409,10 +420,14 @@ assert.equal(taskMatchesSummaryRange({ startDate: '2026-12-20', dueDate: '2026-1
     assert.equal(findAllByClass(listHost, 'is-priority-high').length, 1, 'high-priority checkbox ring is applied');
     assert.deepEqual(findAllByClass(listHost, 'dida-task-tag').map(el => el.textContent), ['#重要', '#复盘'], 'task tags render as pills');
 
-    // Collapsible project filter defaults to collapsed and expands cleanly on toggle.
+    // Collapsible project filter renders zero standalone rows when collapsed, integrates compact toggle in toolbar, and expands cleanly.
+    const filterToggleHost = createMockEl('div');
+    view.renderProjectFilterToggle(filterToggleHost);
+    assert.equal(findAllByClass(filterToggleHost, 'dida-filter-icon-btn').length, 1, 'toolbar hosts compact list filter toggle icon');
+    assert.equal(findAllByClass(filterToggleHost, 'dida-filter-indicator-dot').length, 0, 'no active dot when showing all lists');
     const filterHostCollapsed = createMockEl('div');
     view.renderProjectFilter(filterHostCollapsed);
-    assert.equal(findAllByClass(filterHostCollapsed, 'dida-project-filter').length, 0, 'list filter starts collapsed');
+    assert.equal(filterHostCollapsed.children.length, 0, 'collapsed list filter takes zero standalone vertical space');
     plugin.settings.projectFilterCollapsed = false;
     const filterHostExpanded = createMockEl('div');
     view.renderProjectFilter(filterHostExpanded);
@@ -425,11 +440,22 @@ assert.equal(taskMatchesSummaryRange({ startDate: '2026-12-20', dueDate: '2026-1
     view.renderSummary(summaryHost);
     assert.equal(findAllByClass(summaryHost, 'dida-summary-select').length, 4, 'summary renders 4 filter dropdown pills');
     assert.equal(findAllByClass(summaryHost, 'dida-task-row').length, 1, 'summary tag filter matches tagged task');
+    assert.equal(findAllByClass(summaryHost, 'dida-task-check').length, 1, 'summary view task rows have completion checkboxes');
     const summaryGroups = view.groupSummaryTasks(plugin.settings.cachedTasks, 'tag');
     assert.equal(summaryGroups.some(g => g.title === '#重要'), true, 'summary groups tasks by tag');
     const summaryMd = view.buildSummaryMarkdown('工作摘要', { label: '全部日期' }, plugin.settings.summaryFilter, summaryGroups, 4, 1);
     assert.match(summaryMd, /## 工作摘要（全部日期）/, 'markdown summary includes title and range');
     assert.match(summaryMd, /#重要/, 'markdown summary preserves task tags');
+
+    // Project list filter isolates tasks, shows active indicator dot on toolbar icon, and resets cleanly.
+    plugin.toggleProjectFilter('p-teal');
+    const filterToggleActive = createMockEl('div');
+    view.renderProjectFilterToggle(filterToggleActive);
+    assert.equal(findAllByClass(filterToggleActive, 'dida-filter-indicator-dot').length, 1, 'active list filter shows dot indicator on toolbar button');
+    assert.equal(plugin.getTasksForDate('2026-12-07').every(t => t.projectId === 'p-teal'), true, 'filter shows only selected list');
+    assert.equal(plugin.getAllDayTasksForDate('2026-12-07').length, 0, 'all-day task from hidden list is filtered out');
+    plugin.toggleProjectFilter('');
+    assert.equal(plugin.getTasksForDate('2026-12-07').length, 4, 'clearing filter restores all tasks');
 
     // Custom views & built-in view customization work end-to-end.
     const savedCustom = await plugin.saveCustomView({ name: '重要待办', pinned: true, rangePreset: 'week', tag: '重要', status: 'open', groupBy: 'project' });
@@ -439,13 +465,6 @@ assert.equal(taskMatchesSummaryRange({ startDate: '2026-12-20', dueDate: '2026-1
     await plugin.deleteCustomView(savedCustom.id);
     assert.deepEqual(plugin.getVisibleViewTabs().map(t => t.id), ['month', 'summary'], 'deleting custom view removes its pinned tab');
     await plugin.setVisibleViews(['day', 'week', 'month', 'summary']);
-
-    // Project list filter isolates tasks and resets cleanly.
-    plugin.toggleProjectFilter('p-teal');
-    assert.equal(plugin.getTasksForDate('2026-12-07').every(t => t.projectId === 'p-teal'), true, 'filter shows only selected list');
-    assert.equal(plugin.getAllDayTasksForDate('2026-12-07').length, 0, 'all-day task from hidden list is filtered out');
-    plugin.toggleProjectFilter('');
-    assert.equal(plugin.getTasksForDate('2026-12-07').length, 4, 'clearing filter restores all tasks');
 
     // Vault rename updates both taskNoteLinks and noteSyncRecords.
     const fakeTFile = Object.assign(new StubBase(), { path: 'new/renamed.md', basename: 'renamed' });
@@ -465,6 +484,19 @@ assert.equal(taskMatchesSummaryRange({ startDate: '2026-12-20', dueDate: '2026-1
     assert.equal(mockFiles.has('.obsidian/plugins/dida-calendar/cache.json'), true);
     const wroteSecond = await plugin.saveCache();
     assert.equal(wroteSecond, false, 'identical cache payload skips redundant disk write');
+
+    // Completing a task via plugin.completeTask updates cached state, timestamp, and refreshes views.
+    let refreshHits = 0;
+    plugin.viewRefreshers.add(() => { refreshHits++; });
+    const targetTask = plugin.settings.cachedTasks.find(t => t.id === 'task-a');
+    const completedOk = await plugin.completeTask(targetTask);
+    assert.equal(completedOk, true, 'completeTask succeeds for open task');
+    assert.equal(targetTask.status, 2);
+    assert.equal(targetTask.completed, true);
+    assert.ok(targetTask.completedTime, 'completeTask records completedTime');
+    assert.equal(refreshHits, 1, 'completeTask refreshes views');
+    const repeatedComplete = await plugin.completeTask(targetTask);
+    assert.equal(repeatedComplete, false, 'completeTask ignores already completed task');
 
     // Concurrent refreshFromRemote calls share one in-flight request.
     const beforeSyncReq = requestCount;

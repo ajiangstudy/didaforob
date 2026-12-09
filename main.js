@@ -925,6 +925,7 @@ class DidaCalendarView extends ItemView {
       const toolbar = calendarSection.createDiv({ cls: 'dida-toolbar' });
       const title = safeText(toolbar, 'div', '', 'dida-period-title');
       const nav = toolbar.createDiv({ cls: 'dida-date-nav' });
+      this.renderProjectFilterToggle(nav);
       makeButton(nav, '‹', 'dida-nav-button', () => this.shiftPeriod(-1), '上一个');
       makeButton(nav, '›', 'dida-nav-button', () => this.shiftPeriod(1), '下一个');
       makeButton(nav, '今天', 'dida-today-button', () => this.goToday());
@@ -971,40 +972,48 @@ class DidaCalendarView extends ItemView {
     this.render();
   }
 
-  renderProjectFilter(parent) {
+  renderProjectFilterToggle(parent) {
     const projects = this.plugin.getTaskProjects();
-    if (projects.length < 2) return;
+    if (projects.length < 2) return null;
     const activeSet = this.plugin.getActiveProjectFilterSet();
     const collapsed = this.plugin.settings.projectFilterCollapsed !== false;
-
-    const wrap = parent.createDiv({ cls: `dida-filter-collapsible ${collapsed ? 'is-collapsed' : 'is-expanded'}` });
-    const headerRow = wrap.createDiv({ cls: 'dida-filter-toggle-row' });
-    const toggleBtn = makeButton(headerRow, '', 'dida-filter-toggle-btn', () => {
+    const activeProjects = activeSet ? projects.filter(p => activeSet.has(p.id)) : [];
+    const activeNames = activeProjects.map(p => p.name || '未命名').join('、');
+    const tooltip = activeNames
+      ? `清单筛选（已选：${activeNames}）`
+      : (collapsed ? '展开清单筛选' : '收起清单筛选');
+    const cls = [
+      'dida-nav-button',
+      'dida-filter-icon-btn',
+      !collapsed ? 'is-open' : '',
+      activeProjects.length ? 'has-filter' : '',
+    ].filter(Boolean).join(' ');
+    const btn = makeButton(parent, '', cls, () => {
       this.plugin.settings.projectFilterCollapsed = !collapsed;
       void this.plugin.saveSettings();
       this.render();
-    }, collapsed ? '展开清单筛选' : '折叠清单筛选');
-    safeText(toggleBtn, 'span', collapsed ? '▸' : '▾', 'dida-filter-caret');
-    safeText(toggleBtn, 'span', '清单筛选', 'dida-filter-toggle-label');
-
-    if (collapsed && activeSet) {
-      const activeProjects = projects.filter(p => activeSet.has(p.id));
-      const badge = headerRow.createDiv({ cls: 'dida-filter-collapsed-active' });
-      for (const project of activeProjects.slice(0, 3)) {
-        const dot = badge.createSpan({ cls: 'dida-filter-dot' });
-        const color = sanitizeProjectColor(project.color);
-        if (color) dot.style.setProperty('--dida-project-color', color);
-      }
-      const names = activeProjects.map(p => p.name || '未命名').join('、');
-      safeText(badge, 'span', names, 'dida-filter-collapsed-names');
-      makeButton(headerRow, '×', 'dida-filter-clear-mini', event => {
-        event.stopPropagation();
-        this.plugin.toggleProjectFilter('');
-      }, '清除清单筛选');
+    }, tooltip);
+    btn.setAttribute('aria-expanded', String(!collapsed));
+    const bars = btn.createSpan({ cls: 'dida-filter-bars' });
+    bars.createSpan({ cls: 'dida-filter-bar-line' });
+    bars.createSpan({ cls: 'dida-filter-bar-line' });
+    bars.createSpan({ cls: 'dida-filter-bar-line' });
+    if (activeProjects.length) {
+      const dot = btn.createSpan({ cls: 'dida-filter-indicator-dot' });
+      const color = sanitizeProjectColor(activeProjects[0].color);
+      if (color) dot.style.setProperty('--dida-project-color', color);
     }
+    return btn;
+  }
 
+  renderProjectFilter(parent) {
+    const projects = this.plugin.getTaskProjects();
+    if (projects.length < 2) return;
+    const collapsed = this.plugin.settings.projectFilterCollapsed !== false;
     if (collapsed) return;
 
+    const activeSet = this.plugin.getActiveProjectFilterSet();
+    const wrap = parent.createDiv({ cls: 'dida-filter-collapsible is-expanded' });
     const bar = wrap.createDiv({ cls: 'dida-project-filter' });
     makeButton(bar, '全部', `dida-filter-pill ${!activeSet ? 'is-active' : ''}`, () => {
       this.plugin.toggleProjectFilter('');
@@ -1117,15 +1126,12 @@ class DidaCalendarView extends ItemView {
         bar.style.gridRow = String(laneIndex + 1);
         const color = this.resolveTaskColor(item.task);
         if (color && !done) bar.style.setProperty('--dida-project-color', color);
-        const check = makeButton(bar, done ? '✓' : '', 'dida-month-full-check', event => {
-          event.stopPropagation();
-          void this.markTaskDone(item.task);
-        }, done ? '已完成' : '完成任务');
+        const check = this.renderChipCheck(bar, item.task, 'dida-month-full-check');
         safeText(bar, 'span', item.task.title || '未命名任务', 'dida-month-full-chiptitle');
         const timeLabel = this.taskTimeLabel(item.task);
         if (timeLabel) safeText(bar, 'span', timeLabel, 'dida-month-full-chiptime');
         bar.addEventListener('click', event => {
-          if (event.target === check) return;
+          if (event.target === check || check.contains?.(event.target)) return;
           new TaskDetailsModal(this.app, this.plugin, item.task).open();
         });
         this.attachTaskDragSource(bar, item.task);
@@ -1187,18 +1193,32 @@ class DidaCalendarView extends ItemView {
     const chip = parent.createDiv({ cls: `dida-month-full-chip ${done ? 'is-complete' : ''}` });
     const color = this.resolveTaskColor(task);
     if (color && !done) chip.style.setProperty('--dida-project-color', color);
-    const check = makeButton(chip, done ? '✓' : '', 'dida-month-full-check', event => {
-      event.stopPropagation();
-      void this.markTaskDone(task);
-    }, done ? '已完成' : '完成任务');
+    const check = this.renderChipCheck(chip, task, 'dida-month-full-check');
     safeText(chip, 'span', task.title || '未命名任务', 'dida-month-full-chiptitle');
     const timeLabel = this.taskTimeLabel(task);
     if (timeLabel) safeText(chip, 'span', timeLabel, 'dida-month-full-chiptime');
     chip.addEventListener('click', event => {
-      if (event.target === check) return;
+      if (event.target === check || check.contains?.(event.target)) return;
       new TaskDetailsModal(this.app, this.plugin, task).open();
     });
     this.attachTaskDragSource(chip, task);
+  }
+
+  renderChipCheck(parent, task, baseClass = 'dida-chip-check') {
+    const done = this.isTaskDone(task);
+    const prioCls = done ? '' : this.priorityClass(task.priority);
+    const cls = [baseClass, done ? 'is-checked' : '', prioCls].filter(Boolean).join(' ');
+    const check = makeButton(parent, done ? '✓' : '', cls, event => {
+      event?.stopPropagation?.();
+      void this.markTaskDone(task);
+    }, done ? '已完成' : '完成任务');
+    check.draggable = false;
+    check.addEventListener('pointerdown', event => event.stopPropagation());
+    check.addEventListener('dragstart', event => {
+      event.preventDefault();
+      event.stopPropagation();
+    });
+    return check;
   }
 
   isTaskDone(task) {
@@ -1230,31 +1250,18 @@ class DidaCalendarView extends ItemView {
   }
 
   async markTaskDone(task) {
-    if (this.isTaskDone(task)) {
-      new Notice('首版暂不提供重新打开已完成任务，避免误改远端状态。');
-      return;
-    }
-    try {
-      await this.plugin.api.completeTask(task);
-      task.status = 2;
-      task.completed = true;
-      this.plugin.invalidateTaskIndex();
-      this.plugin.clearCompletedRangeCache?.();
-      await this.plugin.saveCache();
-      this.render();
-      new Notice('任务已完成。');
-    } catch (error) {
-      new Notice(`完成任务失败：${error.message}`);
-    }
+    return this.plugin.completeTask(task);
   }
 
   renderAllDayChip(parent, task) {
     const done = this.isTaskDone(task);
-    const chip = safeText(parent, 'span', task.title || '任务', `dida-allday-chip ${done ? 'is-complete' : ''}`);
+    const chip = parent.createSpan({ cls: `dida-allday-chip ${done ? 'is-complete' : ''}` });
     const color = this.resolveTaskColor(task);
     if (color && !done) chip.style.setProperty('--dida-project-color', color);
+    const check = this.renderChipCheck(chip, task, 'dida-chip-check');
+    safeText(chip, 'span', task.title || '任务', 'dida-allday-chip-title');
     chip.addEventListener('click', e => {
-      if (chip.classList.contains('is-dragging')) return;
+      if (e.target === check || check.contains?.(e.target) || chip.classList.contains('is-dragging')) return;
       e.stopPropagation();
       new TaskDetailsModal(this.app, this.plugin, task).open();
     });
@@ -1267,15 +1274,14 @@ class DidaCalendarView extends ItemView {
     const event = slot.createSpan({ cls: `dida-time-event ${done ? 'is-complete' : ''}` });
     const color = this.resolveTaskColor(task);
     if (color && !done) event.style.setProperty('--dida-project-color', color);
+    const check = this.renderChipCheck(event, task, 'dida-chip-check');
     if (showTime) {
       const range = this.taskTimeRangeLabel(task);
       if (range) safeText(event, 'span', range, 'dida-time-event-time');
-      safeText(event, 'span', task.title || '任务', 'dida-time-event-title');
-    } else {
-      event.setText(task.title || '任务');
     }
+    safeText(event, 'span', task.title || '任务', 'dida-time-event-title');
     event.addEventListener('click', e => {
-      if (event.classList.contains('is-dragging')) return;
+      if (e.target === check || check.contains?.(e.target) || event.classList.contains('is-dragging')) return;
       e.stopPropagation();
       new TaskDetailsModal(this.app, this.plugin, task).open();
     });
@@ -1599,7 +1605,7 @@ class DidaCalendarView extends ItemView {
     const list = section.createDiv({ cls: 'dida-task-list' });
     if (!tasks.length) {
       const hasFilter = Boolean(this.plugin.getActiveProjectFilterSet());
-      safeText(list, 'div', hasFilter ? '当前筛选清单在这一天没有任务\n点上方「全部」查看所有清单' : '这一天还没有任务\n点击「添加任务」开始安排', 'dida-empty-state');
+      safeText(list, 'div', hasFilter ? '当前筛选清单在这一天没有任务\n点上方筛选图标可切换或查看全部清单' : '这一天还没有任务\n点击「添加任务」开始安排', 'dida-empty-state');
     } else {
       for (const task of this.sortTasksForList(tasks)) this.renderTaskRow(list, task);
     }
@@ -2470,6 +2476,17 @@ class TaskScheduleModal extends Modal {
     syncNotePickerUi();
 
     const buttons = contentEl.createDiv({ cls: 'dida-modal-buttons' });
+    if (this.task) {
+      const isDone = Number(this.task.status) === 2 || this.task.completed === true;
+      if (isDone) {
+        safeText(buttons, 'span', '✓ 已完成', 'dida-modal-done-badge');
+      } else {
+        makeButton(buttons, '✓ 完成任务', 'dida-button-complete', async () => {
+          const ok = await this.plugin.completeTask(this.task);
+          if (ok) this.close();
+        }, '将此任务标记为已完成');
+      }
+    }
     makeButton(buttons, '取消', 'dida-button-muted', () => this.close());
     makeButton(buttons, this.task ? '保存修改' : '创建任务', 'dida-button-primary', () => this.submit());
   }
@@ -3767,6 +3784,42 @@ class DidaObsidianPlugin extends Plugin {
     await this.saveCache();
     this.refreshViews();
     new Notice('任务已更新。');
+  }
+
+  async completeTask(task) {
+    if (!task) return false;
+    if (Number(task.status) === 2 || task.completed === true) {
+      new Notice('首版暂不提供重新打开已完成任务，避免误改远端状态。');
+      return false;
+    }
+    this._completingTaskIds = this._completingTaskIds || new Set();
+    if (task.id && this._completingTaskIds.has(task.id)) return false;
+    if (task.id) this._completingTaskIds.add(task.id);
+    try {
+      await this.ensureCacheLoaded();
+      await this.api.completeTask(task);
+      const completedAt = new Date().toISOString();
+      task.status = 2;
+      task.completed = true;
+      if (!task.completedTime) task.completedTime = completedAt;
+      const cached = (this.settings.cachedTasks || []).find(item => item && item.id === task.id);
+      if (cached && cached !== task) {
+        cached.status = 2;
+        cached.completed = true;
+        if (!cached.completedTime) cached.completedTime = completedAt;
+      }
+      this.invalidateTaskIndex();
+      this.clearCompletedRangeCache?.();
+      await this.saveCache();
+      this.refreshViews();
+      new Notice('任务已完成。');
+      return true;
+    } catch (error) {
+      new Notice(`完成任务失败：${error.message}`);
+      return false;
+    } finally {
+      if (task.id) this._completingTaskIds.delete(task.id);
+    }
   }
 
   async moveTaskToDate(task, date, minute = null) {
